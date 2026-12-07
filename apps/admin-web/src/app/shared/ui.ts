@@ -44,14 +44,25 @@ export class StatComponent {
   selector: 'app-error-note',
   standalone: true,
   template: `@if (error) {
-    <p class="mb-4 rounded-lg bg-rose-50 p-3 text-sm text-rose-700">
-      @if (error.includes('index')) {
-        A Firestore index is still building or missing. Deploy firestore.indexes.json and wait a few minutes.
+    <div class="mb-4 rounded-lg bg-rose-50 p-3 text-sm text-rose-700">
+      @if (indexUrl) {
+        <p class="font-medium">This page needs a Firestore index that isn't ready yet.</p>
+        <p class="mt-1">
+          Deploy all indexes from the project folder with <code class="rounded bg-rose-100 px-1">npm run deploy:rules</code>, or create just this one.
+          New indexes take a few minutes to build; then refresh.
+        </p>
+        <a [href]="indexUrl" target="_blank" rel="noopener noreferrer" class="btn-secondary mt-2 border-rose-200 py-1.5 text-rose-700">Create index in Firebase console</a>
+      } @else {
+        {{ error }}
       }
-      {{ error }}
-    </p>
+    </div>
   }`,
 })
 export class ErrorNoteComponent {
   @Input() error: string | null = null;
+
+  /** The "create index" link Firestore puts in its error message, if any. */
+  get indexUrl(): string | null {
+    return this.error?.match(/https:\/\/console\.firebase\.google\.com\S+/)?.[0] ?? null;
+  }
 }

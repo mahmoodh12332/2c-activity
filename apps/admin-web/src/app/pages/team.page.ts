@@ -40,6 +40,7 @@ import { ErrorNoteComponent, StatComponent, StatusBadgeComponent } from '../shar
                 <th class="text-right">Paused</th>
                 <th>Started</th>
                 <th>Last seen</th>
+                <th class="text-right">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -58,6 +59,10 @@ import { ErrorNoteComponent, StatComponent, StatusBadgeComponent } from '../shar
                   <td class="whitespace-nowrap text-xs text-slate-600">{{ row.started ? startedAt(row.started, row.u) : '-' }}</td>
                   <td class="whitespace-nowrap text-xs text-slate-500">
                     {{ row.u.lastSeenAt ? seen(row.u) : 'Never' }}
+                  </td>
+                  <td class="whitespace-nowrap text-right">
+                    <a [routerLink]="['/people', row.u.uid]" class="btn-primary px-3 py-1.5 text-xs">Details</a>
+                    <a [routerLink]="['/reports']" [queryParams]="{ person: row.u.uid }" class="btn-secondary ml-2 px-3 py-1.5 text-xs">Report</a>
                   </td>
                 </tr>
               }

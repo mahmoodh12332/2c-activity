@@ -82,6 +82,16 @@ export const orgSummariesQuery = (from: string, to: string) =>
 export const userSummariesQuery = (uid: string, from: string, to: string) =>
   query(collection(db, 'daily_summaries'), where('userId', '==', uid), where('day', '>=', from), where('day', '<=', to), orderBy('day'));
 
+/** Activity records for a date range: everyone, or one person (admins only). */
+export const rangeActivitiesQuery = (from: string, to: string, uid?: string) =>
+  uid
+    ? query(collection(db, 'activities'), where('userId', '==', uid), where('day', '>=', from), where('day', '<=', to))
+    : query(collection(db, 'activities'), where('day', '>=', from), where('day', '<=', to));
+
+/** One person's records of a kind (e.g. browser_logs) for a date range. */
+export const userRangeLogsQuery = (col: LogCollection, uid: string, from: string, to: string) =>
+  query(collection(db, col), where('userId', '==', uid), where('day', '>=', from), where('day', '<=', to));
+
 /** Everyone's activity records for one day (admins only). */
 export const orgDayActivitiesQuery = (day: string) => query(collection(db, 'activities'), where('day', '==', day));
 
