@@ -2,6 +2,8 @@ import { basename } from 'path';
 
 /** Minimal shape of a get-windows result that we use. */
 export interface OsWindow {
+  /** Native window handle (HWND on Windows). */
+  id: number;
   title: string;
   owner: { name: string; path: string; processId: number };
 }

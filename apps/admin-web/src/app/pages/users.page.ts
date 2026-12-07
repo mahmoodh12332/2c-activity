@@ -12,8 +12,17 @@ const createUserFn = httpsCallable<{ email: string; displayName: string; passwor
 const setUserRoleFn = httpsCallable<{ uid: string; role: Role }, { ok: boolean }>(functions, 'setUserRole');
 const setUserDisabledFn = httpsCallable<{ uid: string; disabled: boolean }, { ok: boolean }>(functions, 'setUserDisabled');
 
+/** Turn a Cloud Functions error into something an admin can act on. */
 function message(err: unknown): string {
-  return (err as { message?: string }).message ?? 'Something went wrong.';
+  const e = err as { code?: string; message?: string };
+  const code = (e.code ?? '').replace('functions/', '');
+  // An undeployed (or wrong-region) callable fails at the network level and arrives as a bare "internal".
+  if ((code === 'internal' && (!e.message || e.message === 'internal')) || code === 'not-found' || code === 'unavailable') {
+    return 'Could not reach the user-management Cloud Functions. Deploy them from the project folder with "npm run deploy:functions" (needs the Firebase Blaze plan), then try again. Until then you can add people in Firebase console > Authentication > Add user; they get an employee profile on first sign-in to the desktop app.';
+  }
+  if (code === 'permission-denied') return 'Your account is not an admin. Sign out and sign in again after an admin gives you the admin role.';
+  if (code === 'unauthenticated') return 'Your session expired. Sign out and sign in again.';
+  return e.message || 'Something went wrong.';
 }
 
 function tempPassword(): string {

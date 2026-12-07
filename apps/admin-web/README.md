@@ -6,7 +6,7 @@ Uses the Firebase project `desktop-activity` (config in `src/environments/enviro
 | Command | What it does |
 | --- | --- |
 | `npm install` | Install packages (once) |
-| `npm start` | Run locally at http://localhost:4200 and open the browser |
+| `npm start` | Run locally at http://localhost:4800 and open the browser |
 | `npm run build` | Production build in `dist/browser` (deployed by `firebase deploy --only hosting`) |
 | `npm run build:file` | One self-contained `dist-file/Admin Panel.html` that opens by double-click |
 

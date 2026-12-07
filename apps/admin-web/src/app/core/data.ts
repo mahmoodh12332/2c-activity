@@ -36,6 +36,12 @@ export interface LogRow {
   title?: string;
   /** IANA zone of the employee's PC when recorded. */
   tz?: string;
+  /** application_logs: every window title in the session, longest first. */
+  titles?: { title: string; sec: number }[];
+  /** browser_logs: pages visited on the site in the session, longest first. */
+  pages?: { url: string; title: string; sec: number }[];
+  /** browser_logs: where the address came from. */
+  source?: 'extension' | 'address_bar' | 'window_title';
   /** app_events */
   detail?: string;
 }
@@ -75,6 +81,9 @@ export const orgSummariesQuery = (from: string, to: string) =>
 
 export const userSummariesQuery = (uid: string, from: string, to: string) =>
   query(collection(db, 'daily_summaries'), where('userId', '==', uid), where('day', '>=', from), where('day', '<=', to), orderBy('day'));
+
+/** Everyone's activity records for one day (admins only). */
+export const orgDayActivitiesQuery = (day: string) => query(collection(db, 'activities'), where('day', '==', day));
 
 export const userLogsQuery = (col: LogCollection, uid: string, day: string) =>
   query(collection(db, col), where('userId', '==', uid), where('day', '==', day), orderBy('startedAt'));

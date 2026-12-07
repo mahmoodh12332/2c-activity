@@ -31,6 +31,9 @@ export function liveQuery<T>() {
         loading.set(false);
         return;
       }
+      // Clear immediately so rows from the previous query never show under the new one.
+      rows.set([]);
+      error.set(null);
       loading.set(true);
       unsub = onSnapshot(
         q,

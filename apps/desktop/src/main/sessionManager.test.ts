@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS, mergeSettings, type QueueItem } from '@shared';
-import { SessionManager, type WindowSnapshot } from './sessionManager';
+import { SessionManager, cleanBrowserTitle, type WindowSnapshot } from './sessionManager';
+import { normaliseAddress } from './trackers/browserUrl';
 import type { LocalQueue } from './queue';
 
 /** In-memory stand-in for the encrypted file queue. */
@@ -54,7 +55,59 @@ describe('SessionManager', () => {
     sm.onWindow(chrome);
     advance(30);
     sm.onWindow(null);
-    expect(of(items, 'application_logs').map((a) => a.appName)).toEqual(['Google Chrome']);
+    expect(of(items, 'application_logs')).toHaveLength(0);
+    // Browser without an address: still browser time, described by the page title.
+    expect(of(items, 'browser_logs')[0]).toMatchObject({ browser: 'chrome', domain: '', pageTitle: 'GitHub', source: 'window_title', durationSec: 30 });
+  });
+
+  it('keeps one session per app while its window title changes, with time per title', () => {
+    sm.start('u1', DEFAULT_SETTINGS);
+    sm.onWindow(code);
+    for (let i = 0; i < 10; i++) {
+      advance(2);
+      sm.onWindow({ ...code, title: i % 2 ? 'index.ts' : 'App.tsx' }); // title flips every 2 s
+    }
+    advance(40);
+    sm.onWindow(null);
+    const apps = of(items, 'application_logs');
+    expect(apps).toHaveLength(1);
+    expect(apps[0].durationSec).toBe(60);
+    expect(apps[0].windowTitle).toBe('index.ts');
+    expect(apps[0].titles).toEqual([
+      { title: 'index.ts', sec: 50 },
+      { title: 'App.tsx', sec: 10 },
+    ]);
+  });
+
+  it('groups a website visit by domain and lists the pages, using the address bar when there is no extension', () => {
+    sm.start('u1', DEFAULT_SETTINGS);
+    const tab = (url: string, title: string) => ({ browser: 'chrome', url, title, receivedAt: Date.now() });
+    sm.onWindow(chrome, tab('https://github.com/org/repo', 'Repo'));
+    advance(20);
+    sm.onWindow({ ...chrome, title: 'Issues - Google Chrome' }, tab('https://github.com/org/repo/issues', 'Issues'));
+    advance(40);
+    sm.onWindow({ ...chrome, title: 'Mail - Google Chrome' }, tab('https://mail.google.com/', 'Mail'));
+    advance(10);
+    sm.onWindow(null);
+    const browser = of(items, 'browser_logs');
+    expect(browser).toHaveLength(2);
+    expect(browser[0]).toMatchObject({ domain: 'github.com', durationSec: 60, url: 'https://github.com/org/repo/issues', pageTitle: 'Issues', source: 'address_bar' });
+    expect(browser[0].pages).toEqual([
+      { url: 'https://github.com/org/repo/issues', title: 'Issues', sec: 40 },
+      { url: 'https://github.com/org/repo', title: 'Repo', sec: 20 },
+    ]);
+    expect(browser[1]).toMatchObject({ domain: 'mail.google.com', durationSec: 10 });
+    expect(of(items, 'activities').filter((a) => a.type === 'browser').map((a) => a.label)).toEqual(['Google Chrome - github.com', 'Google Chrome - mail.google.com']);
+  });
+
+  it('cleans browser window titles and address-bar text', () => {
+    expect(cleanBrowserTitle('GitHub - Google Chrome')).toBe('GitHub');
+    expect(cleanBrowserTitle('Inbox - Work - Microsoft\u200b Edge')).toBe('Inbox');
+    expect(normaliseAddress('github.com/org/repo')).toBe('https://github.com/org/repo');
+    expect(normaliseAddress('https://mail.google.com/u/0/')).toBe('https://mail.google.com/u/0/');
+    expect(normaliseAddress('how to cook rice')).toBeNull();
+    expect(normaliseAddress('chrome://settings')).toBeNull();
+    expect(normaliseAddress('')).toBeNull();
   });
 
   it('records the app start as an event', () => {

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { collection, onSnapshot, orderBy, query, where, type Timestamp } from 'firebase/firestore';
+import { collection, getDocs, onSnapshot, orderBy, query, where, type Timestamp } from 'firebase/firestore';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { db } from '@shared/firebase';
 import {
@@ -54,6 +54,17 @@ export default function Dashboard({ status }: { status: LiveStatus | null }) {
   const now = useNow();
   const [activities, setActivities] = useState<ActivityDoc[]>([]);
   const [week, setWeek] = useState<DailySummary[]>([]);
+  const [webLogs, setWebLogs] = useState<WebLog[]>([]);
+
+  // Today's website records, with the pages visited on each site.
+  useEffect(() => {
+    const q = query(collection(db, 'browser_logs'), where('userId', '==', uid), where('day', '==', today), orderBy('startedAt'));
+    return onSnapshot(
+      q,
+      (snap) => setWebLogs(snap.docs.map((d) => d.data() as WebLog)),
+      (err) => console.error('browser_logs query failed', err),
+    );
+  }, [uid, today]);
 
   // Today's records, straight from activities (works even before summaries are computed).
   useEffect(() => {
@@ -65,7 +76,28 @@ export default function Dashboard({ status }: { status: LiveStatus | null }) {
     );
   }, [uid, today]);
 
-  // Last 7 days from the daily_summaries written by Cloud Functions.
+  // Past 6 days counted straight from the raw records, so the chart is right even
+  // when the Cloud Functions that write daily_summaries aren't deployed yet.
+  const [pastWorked, setPastWorked] = useState<Map<string, number>>(new Map());
+  useEffect(() => {
+    let cancelled = false;
+    const q = query(collection(db, 'activities'), where('userId', '==', uid), where('day', '>=', addDays(today, -6)), where('day', '<', today));
+    getDocs(q)
+      .then((snap) => {
+        const m = new Map<string, number>();
+        snap.docs.forEach((d) => {
+          const a = d.data() as { day: string; type: ActivityType; durationSec: number };
+          if (a.type === 'app' || a.type === 'browser') m.set(a.day, (m.get(a.day) ?? 0) + a.durationSec);
+        });
+        if (!cancelled) setPastWorked(m);
+      })
+      .catch((err) => console.error('past activities query failed', err));
+    return () => {
+      cancelled = true;
+    };
+  }, [uid, today]);
+
+  // Last 7 days from the daily_summaries written by Cloud Functions (fallback).
   useEffect(() => {
     const q = query(
       collection(db, 'daily_summaries'),
@@ -105,13 +137,13 @@ export default function Dashboard({ status }: { status: LiveStatus | null }) {
     return Array.from({ length: 7 }, (_, i) => {
       const day = addDays(today, i - 6);
       const s = byDay.get(day);
-      const worked = day === today ? totals.app + totals.browser : sumTotals(s?.totals);
+      const worked = day === today ? totals.app + totals.browser : Math.max(pastWorked.get(day) ?? 0, sumTotals(s?.totals));
       return {
         day: new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short' }),
         hours: Math.round((worked / 3600) * 10) / 10,
       };
     });
-  }, [week, today, totals]);
+  }, [week, today, totals, pastWorked]);
 
   const currentSec = status?.currentSince ? (now - status.currentSince) / 1000 : 0;
   const worked = totals.app + totals.browser + (status?.state === 'active' ? currentSec : 0);
@@ -141,7 +173,7 @@ export default function Dashboard({ status }: { status: LiveStatus | null }) {
 
       <div className="grid gap-4 lg:grid-cols-2">
         <TopList title="Top applications" rows={top.apps} empty="No application time yet today." />
-        <TopList title="Top websites" rows={top.sites} empty="No browser time yet. Is the browser extension installed?" />
+        <Websites logs={webLogs} />
       </div>
 
       <div className="card">
@@ -152,7 +184,7 @@ export default function Dashboard({ status }: { status: LiveStatus | null }) {
               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
               <XAxis dataKey="day" tickLine={false} axisLine={false} fontSize={12} />
               <YAxis tickLine={false} axisLine={false} fontSize={12} width={30} />
-              <Tooltip formatter={(v: number) => [`${v} h`, 'Active']} />
+              <Tooltip cursor={{ fill: '#f1f5f9' }} formatter={(v: number) => [`${v} h`, 'Active']} />
               <Bar dataKey="hours" fill="#3b6fe0" radius={[4, 4, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
@@ -234,6 +266,83 @@ function Stat({ label, value }: { label: string; value: string }) {
     <div className="card">
       <p className="text-sm text-slate-500">{label}</p>
       <p className="mt-1 text-2xl font-semibold">{value}</p>
+    </div>
+  );
+}
+
+interface WebLog {
+  domain: string;
+  url: string;
+  pageTitle: string;
+  durationSec: number;
+  pages?: { url: string; title: string; sec: number }[];
+}
+
+/** Today's websites, longest first; each opens to show the pages visited there. */
+function Websites({ logs }: { logs: WebLog[] }) {
+  const sites = useMemo(() => {
+    const m = new Map<string, { sec: number; pages: Map<string, { title: string; url: string; sec: number }> }>();
+    for (const l of logs) {
+      const key = l.domain || '';
+      const site = m.get(key) ?? { sec: 0, pages: new Map() };
+      site.sec += l.durationSec;
+      const pages = l.pages?.length ? l.pages : [{ url: l.url, title: l.pageTitle, sec: l.durationSec }];
+      for (const p of pages) {
+        const k = p.url || p.title;
+        if (!k) continue;
+        const page = site.pages.get(k) ?? { title: p.title, url: p.url, sec: 0 };
+        page.sec += p.sec;
+        if (p.title) page.title = p.title;
+        site.pages.set(k, page);
+      }
+      m.set(key, site);
+    }
+    return [...m.entries()]
+      .map(([domain, v]) => ({ domain, sec: v.sec, pages: [...v.pages.values()].sort((a, b) => b.sec - a.sec) }))
+      .sort((a, b) => b.sec - a.sec)
+      .slice(0, 12);
+  }, [logs]);
+  const max = sites[0]?.sec ?? 1;
+
+  return (
+    <div className="card">
+      <h2 className="mb-3 font-semibold">Websites today</h2>
+      {sites.length === 0 ? (
+        <p className="text-sm text-slate-500">No website time yet today.</p>
+      ) : (
+        <ul className="space-y-1">
+          {sites.map((s) => (
+            <li key={s.domain || '(no address)'}>
+              <details className="group rounded-lg px-2 py-1.5 hover:bg-slate-50">
+                <summary className="cursor-pointer list-none">
+                  <div className="flex justify-between gap-3 text-sm">
+                    <span className="truncate">
+                      <span className="mr-1 inline-block w-3 text-slate-400 transition group-open:rotate-90">›</span>
+                      {s.domain || 'Pages without an address'}
+                      <span className="ml-2 text-xs text-slate-400">{s.pages.length} page{s.pages.length === 1 ? '' : 's'}</span>
+                    </span>
+                    <span className="shrink-0 text-slate-500">{formatDuration(s.sec)}</span>
+                  </div>
+                  <div className="ml-4 mt-1 h-1.5 rounded bg-slate-100">
+                    <div className="h-1.5 rounded bg-sky-400" style={{ width: `${(s.sec / max) * 100}%` }} />
+                  </div>
+                </summary>
+                <ul className="ml-4 mt-2 space-y-1.5 border-l border-slate-200 pl-3">
+                  {s.pages.slice(0, 10).map((p) => (
+                    <li key={p.url || p.title} className="flex justify-between gap-3 text-xs">
+                      <span className="min-w-0">
+                        <span className="block truncate text-slate-700">{p.title || p.url}</span>
+                        {p.url && <span className="block truncate text-slate-400">{p.url}</span>}
+                      </span>
+                      <span className="shrink-0 text-slate-500">{formatDuration(p.sec)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

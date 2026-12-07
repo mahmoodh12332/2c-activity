@@ -73,6 +73,86 @@ interface Segment {
         <app-stat label="Paused" [value]="fmt(totals().pause)" />
       </div>
 
+      <div class="mb-6 grid gap-4 lg:grid-cols-2">
+        <div class="card">
+          <h2 class="mb-3 font-semibold">Websites</h2>
+          @if (topSites().length === 0) {
+            <p class="text-sm text-slate-500">No website time on this day.</p>
+          } @else {
+            <ul class="space-y-1">
+              @for (site of topSites(); track site.domain) {
+                <li>
+                  <details class="group rounded-lg px-2 py-1.5 hover:bg-slate-50">
+                    <summary class="cursor-pointer list-none">
+                      <div class="flex items-center justify-between gap-3 text-sm">
+                        <span class="flex min-w-0 items-center gap-2">
+                          <span class="w-3 text-slate-400 transition group-open:rotate-90">›</span>
+                          @if (site.domain) {
+                            <img [src]="favicon(site.domain)" alt="" class="h-4 w-4 rounded-sm" (error)="$any($event.target).style.display = 'none'" />
+                          }
+                          <span class="truncate font-medium">{{ site.domain || 'Pages without an address' }}</span>
+                          <span class="shrink-0 text-xs text-slate-400">{{ site.pages.length }} {{ site.pages.length === 1 ? 'page' : 'pages' }}</span>
+                        </span>
+                        <span class="shrink-0 text-slate-600">{{ fmt(site.sec) }}</span>
+                      </div>
+                      <div class="ml-5 mt-1 h-1.5 rounded bg-slate-100"><div class="h-1.5 rounded bg-sky-400" [style.width.%]="(site.sec / topSites()[0].sec) * 100"></div></div>
+                    </summary>
+                    <ul class="ml-5 mt-2 space-y-1.5 border-l border-slate-200 pl-3">
+                      @for (pg of site.pages.slice(0, 15); track pg.url + pg.title) {
+                        <li class="flex justify-between gap-3 text-xs">
+                          <span class="min-w-0">
+                            <span class="block truncate text-slate-700">{{ pg.title || pg.url }}</span>
+                            @if (pg.url) {
+                              <a [href]="pg.url" target="_blank" rel="noopener noreferrer" class="block truncate text-brand-600 hover:underline">{{ pg.url }}</a>
+                            }
+                          </span>
+                          <span class="shrink-0 text-slate-500">{{ fmt(pg.sec) }}</span>
+                        </li>
+                      }
+                    </ul>
+                  </details>
+                </li>
+              }
+            </ul>
+          }
+        </div>
+
+        <div class="card">
+          <h2 class="mb-3 font-semibold">Applications</h2>
+          @if (topApps().length === 0) {
+            <p class="text-sm text-slate-500">No application time on this day.</p>
+          } @else {
+            <ul class="space-y-1">
+              @for (a of topApps(); track a.name) {
+                <li>
+                  <details class="group rounded-lg px-2 py-1.5 hover:bg-slate-50">
+                    <summary class="cursor-pointer list-none">
+                      <div class="flex items-center justify-between gap-3 text-sm">
+                        <span class="flex min-w-0 items-center gap-2">
+                          <span class="w-3 text-slate-400 transition group-open:rotate-90">›</span>
+                          <span class="truncate font-medium">{{ a.name }}</span>
+                          <span class="shrink-0 text-xs text-slate-400">{{ a.titles.length }} {{ a.titles.length === 1 ? 'window' : 'windows' }}</span>
+                        </span>
+                        <span class="shrink-0 text-slate-600">{{ fmt(a.sec) }}</span>
+                      </div>
+                      <div class="ml-5 mt-1 h-1.5 rounded bg-slate-100"><div class="h-1.5 rounded bg-brand-500" [style.width.%]="(a.sec / topApps()[0].sec) * 100"></div></div>
+                    </summary>
+                    <ul class="ml-5 mt-2 space-y-1 border-l border-slate-200 pl-3">
+                      @for (t of a.titles.slice(0, 15); track t.title) {
+                        <li class="flex justify-between gap-3 text-xs">
+                          <span class="truncate text-slate-700">{{ t.title || '(no title)' }}</span>
+                          <span class="shrink-0 text-slate-500">{{ fmt(t.sec) }}</span>
+                        </li>
+                      }
+                    </ul>
+                  </details>
+                </li>
+              }
+            </ul>
+          }
+        </div>
+      </div>
+
       <div class="card mb-6">
         <h2 class="mb-3 font-semibold">{{ day() }} timeline</h2>
         @if (strip(); as s) {
@@ -135,8 +215,8 @@ interface Segment {
                   <th class="text-right">Duration</th>
                   @switch (tab()) {
                     @case ('activities') { <th>Type</th><th>What</th> }
-                    @case ('application_logs') { <th>Application</th><th>Window title</th> }
-                    @case ('browser_logs') { <th>Domain</th><th>Address</th> }
+                    @case ('application_logs') { <th>Application</th><th>Window titles</th> }
+                    @case ('browser_logs') { <th>Website</th><th>Pages</th> }
                     @case ('calls') { <th>Provider</th><th>Detected by</th> }
                     @case ('app_events') { <th>Event</th><th>Detail</th> }
                   }
@@ -150,8 +230,57 @@ interface Segment {
                     <td class="whitespace-nowrap text-right">{{ fmt(r.durationSec) }}</td>
                     @switch (tab()) {
                       @case ('activities') { <td class="capitalize">{{ r.type }}</td><td>{{ r.label }}</td> }
-                      @case ('application_logs') { <td>{{ r.appName }}</td><td class="max-w-md truncate text-slate-600" [title]="r.windowTitle ?? ''">{{ r.windowTitle }}</td> }
-                      @case ('browser_logs') { <td>{{ r.domain }}</td><td class="max-w-md truncate text-slate-600" [title]="r.url ?? ''">{{ r.url }}</td> }
+                      @case ('application_logs') {
+                        <td class="whitespace-nowrap font-medium">{{ r.appName }}</td>
+                        <td class="max-w-xl">
+                          @if ((r.titles?.length ?? 0) > 1) {
+                            <details>
+                              <summary class="cursor-pointer truncate text-slate-700">{{ r.windowTitle || '(no title)' }} <span class="text-xs text-slate-400">+{{ r.titles!.length - 1 }} more</span></summary>
+                              <ul class="mt-1 space-y-0.5 text-xs text-slate-600">
+                                @for (t of r.titles; track t.title) {
+                                  <li class="flex justify-between gap-3"><span class="truncate">{{ t.title }}</span><span class="shrink-0">{{ fmt(t.sec) }}</span></li>
+                                }
+                              </ul>
+                            </details>
+                          } @else {
+                            <span class="block truncate text-slate-700" [title]="r.windowTitle ?? ''">{{ r.windowTitle || '(no title)' }}</span>
+                          }
+                        </td>
+                      }
+                      @case ('browser_logs') {
+                        <td class="whitespace-nowrap">
+                          <span class="flex items-center gap-2">
+                            @if (r.domain) {
+                              <img [src]="favicon(r.domain)" alt="" class="h-4 w-4 rounded-sm" (error)="$any($event.target).style.display = 'none'" />
+                            }
+                            <span class="font-medium">{{ r.domain || 'No address' }}</span>
+                          </span>
+                          <span class="text-xs text-slate-400">{{ browserName(r.browser) }} · {{ sourceLabel(r.source) }}</span>
+                        </td>
+                        <td class="max-w-xl">
+                          @if ((r.pages?.length ?? 0) > 1) {
+                            <details>
+                              <summary class="cursor-pointer text-slate-700"><span class="truncate">{{ r.pageTitle || r.url }}</span> <span class="text-xs text-slate-400">+{{ r.pages!.length - 1 }} more</span></summary>
+                              <ul class="mt-1 space-y-1 text-xs">
+                                @for (pg of r.pages; track pg.url + pg.title) {
+                                  <li class="flex justify-between gap-3">
+                                    <span class="min-w-0">
+                                      <span class="block truncate text-slate-700">{{ pg.title || pg.url }}</span>
+                                      @if (pg.url) { <a [href]="pg.url" target="_blank" rel="noopener noreferrer" class="block truncate text-brand-600 hover:underline">{{ pg.url }}</a> }
+                                    </span>
+                                    <span class="shrink-0 text-slate-500">{{ fmt(pg.sec) }}</span>
+                                  </li>
+                                }
+                              </ul>
+                            </details>
+                          } @else {
+                            <span class="block truncate text-slate-700">{{ r.pageTitle || '-' }}</span>
+                            @if (r.url && r.url !== r.domain) {
+                              <a [href]="r.url" target="_blank" rel="noopener noreferrer" class="block truncate text-xs text-brand-600 hover:underline">{{ r.url }}</a>
+                            }
+                          }
+                        </td>
+                      }
                       @case ('calls') { <td class="capitalize">{{ r.provider }}</td><td>{{ r.detectedBy }}</td> }
                       @case ('app_events') { <td class="font-medium">{{ eventLabel(r.type) }}</td><td class="text-slate-600">{{ r.detail }}</td> }
                     }
@@ -180,6 +309,8 @@ export class PersonPage {
   logs = liveQuery<LogRow>();
   dayActivities = liveQuery<LogRow>();
   dayEvents = liveQuery<LogRow>();
+  dayWeb = liveQuery<LogRow>();
+  dayApps = liveQuery<LogRow>();
   zoneMode = signal<'employee' | 'mine'>('employee');
   readonly myZone = zoneLabel();
   /** Employee's zone from their PC (heartbeat), if known. */
@@ -193,6 +324,8 @@ export class PersonPage {
     effect(() => this.logs.watch(userLogsQuery(this.tab(), this.uid(), this.day())), { allowSignalWrites: true });
     effect(() => this.dayActivities.watch(userLogsQuery('activities', this.uid(), this.day())), { allowSignalWrites: true });
     effect(() => this.dayEvents.watch(userLogsQuery('app_events', this.uid(), this.day())), { allowSignalWrites: true });
+    effect(() => this.dayWeb.watch(userLogsQuery('browser_logs', this.uid(), this.day())), { allowSignalWrites: true });
+    effect(() => this.dayApps.watch(userLogsQuery('application_logs', this.uid(), this.day())), { allowSignalWrites: true });
     effect(() => this.month.watch(userSummariesQuery(this.uid(), addDays(this.today, -29), this.today)), { allowSignalWrites: true });
   }
 
@@ -216,6 +349,58 @@ export class PersonPage {
   time(r: LogRow, k: 'startedAt' | 'endedAt'): string {
     return timeInZone(r[k].toMillis(), this.zoneFor(r), true);
   }
+
+  favicon(domain: string): string {
+    return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=32`;
+  }
+
+  browserName(b?: string): string {
+    return b === 'edge' ? 'Edge' : b === 'chrome' ? 'Chrome' : b ?? '';
+  }
+
+  sourceLabel(src?: string): string {
+    return src === 'extension' ? 'from extension' : src === 'address_bar' ? 'from address bar' : src === 'window_title' ? 'title only' : '';
+  }
+
+  /** Websites for the day, longest first, each with its pages merged across sessions. */
+  topSites = computed(() => {
+    const m = new Map<string, { sec: number; pages: Map<string, { url: string; title: string; sec: number }> }>();
+    for (const r of this.dayWeb.rows()) {
+      const site = m.get(r.domain ?? '') ?? { sec: 0, pages: new Map() };
+      site.sec += r.durationSec;
+      const pages = r.pages?.length ? r.pages : [{ url: r.url ?? '', title: r.pageTitle ?? '', sec: r.durationSec }];
+      for (const p of pages) {
+        const k = p.url || p.title;
+        if (!k) continue;
+        const pg = site.pages.get(k) ?? { url: p.url, title: p.title, sec: 0 };
+        pg.sec += p.sec;
+        if (p.title) pg.title = p.title;
+        site.pages.set(k, pg);
+      }
+      m.set(r.domain ?? '', site);
+    }
+    return [...m.entries()]
+      .map(([domain, v]) => ({ domain, sec: v.sec, pages: [...v.pages.values()].sort((a, b) => b.sec - a.sec) }))
+      .sort((a, b) => b.sec - a.sec)
+      .slice(0, 20);
+  });
+
+  /** Applications for the day, longest first, each with its window titles. */
+  topApps = computed(() => {
+    const m = new Map<string, { sec: number; titles: Map<string, number> }>();
+    for (const r of this.dayApps.rows()) {
+      const name = r.appName ?? 'Unknown';
+      const app = m.get(name) ?? { sec: 0, titles: new Map() };
+      app.sec += r.durationSec;
+      const titles = r.titles?.length ? r.titles : [{ title: r.windowTitle ?? '', sec: r.durationSec }];
+      for (const t of titles) app.titles.set(t.title, (app.titles.get(t.title) ?? 0) + t.sec);
+      m.set(name, app);
+    }
+    return [...m.entries()]
+      .map(([name, v]) => ({ name, sec: v.sec, titles: [...v.titles.entries()].map(([title, sec]) => ({ title, sec })).sort((a, b) => b.sec - a.sec) }))
+      .sort((a, b) => b.sec - a.sec)
+      .slice(0, 20);
+  });
 
   eventLabel(type?: string): string {
     return EVENT_LABELS[type ?? ''] ?? type ?? '';
@@ -284,9 +469,9 @@ export class PersonPage {
       case 'activities':
         return downloadCsv(name, ['day', 'start', 'end', 'seconds', 'type', 'label'], rows.map((r) => [...base(r), r.type, r.label]));
       case 'application_logs':
-        return downloadCsv(name, ['day', 'start', 'end', 'seconds', 'app', 'window title', 'exe'], rows.map((r) => [...base(r), r.appName, r.windowTitle, r.exePath]));
+        return downloadCsv(name, ['day', 'start', 'end', 'seconds', 'app', 'main window title', 'all window titles', 'exe'], rows.map((r) => [...base(r), r.appName, r.windowTitle, (r.titles ?? []).map((t) => `${t.title} (${t.sec}s)`).join(' | '), r.exePath]));
       case 'browser_logs':
-        return downloadCsv(name, ['day', 'start', 'end', 'seconds', 'browser', 'domain', 'url', 'page title'], rows.map((r) => [...base(r), r.browser, r.domain, r.url, r.pageTitle]));
+        return downloadCsv(name, ['day', 'start', 'end', 'seconds', 'browser', 'domain', 'main url', 'main page title', 'all pages', 'source'], rows.map((r) => [...base(r), r.browser, r.domain, r.url, r.pageTitle, (r.pages ?? []).map((p) => `${p.title} <${p.url}> (${p.sec}s)`).join(' | '), r.source]));
       case 'calls':
         return downloadCsv(name, ['day', 'start', 'end', 'seconds', 'provider', 'detected by', 'title'], rows.map((r) => [...base(r), r.provider, r.detectedBy, r.title]));
       case 'app_events':

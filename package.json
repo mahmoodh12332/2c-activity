@@ -23,5 +23,12 @@
   "devDependencies": {
     "@firebase/rules-unit-testing": "^4.0.1",
     "vitest": "^2.1.8"
+  },
+  "allowScripts": {
+    "electron@33.4.11": true,
+    "esbuild@0.21.5": true,
+    "get-windows@9.3.0": true,
+    "@firebase/util@1.12.1": true,
+    "protobufjs@7.6.6": true
   }
 }

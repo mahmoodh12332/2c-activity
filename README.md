@@ -71,7 +71,7 @@ You need **Node.js 20+**, the **Firebase CLI** (`npm i -g firebase-tools`) and, 
    ```
    It is served at `https://desktop-activity.web.app`. Sign in with the admin account and add employees on the **Users** page.
 
-   Run it locally with `npm run dev:admin` (http://localhost:4200). No hosting yet? Run `npm --prefix apps/admin-web run build:file`. This makes `apps/admin-web/dist-file/Admin Panel.html`, a single self-contained file that opens in your browser by double-click.
+   Run it locally with `npm run dev:admin` (http://localhost:4800). No hosting yet? Run `npm --prefix apps/admin-web run build:file`. This makes `apps/admin-web/dist-file/Admin Panel.html`, a single self-contained file that opens in your browser by double-click.
 
 ## Desktop app
 

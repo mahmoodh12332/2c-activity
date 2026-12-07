@@ -54,10 +54,25 @@ function boot(): void {
     }).installNow;
   }
 
+  // Log every change of tracking state, and a summary every 10 minutes, so the log
+  // shows what the app was doing in the background.
+  let lastState = '';
   sessions.on('status', (status: LiveStatus) => {
     mainWindow?.webContents.send('status', status);
     updateTray(status);
+    if (status.state !== lastState) {
+      lastState = status.state;
+      console.info(`[tracking] ${status.state}${status.state === 'paused' && status.pausedUntil ? ` until ${new Date(status.pausedUntil).toLocaleTimeString()}` : ''}`);
+    }
   });
+  setInterval(() => {
+    const s = sessions.getStatus();
+    console.info(
+      `[tracking] ${s.state} · now: ${s.current ?? '-'} · calls: ${s.activeCalls.length} · waiting to upload: ${s.queueSize} · ` +
+        `last upload: ${s.lastSyncAt ? new Date(s.lastSyncAt).toLocaleTimeString() : 'never'}${s.lastSyncError ? ` (error: ${s.lastSyncError})` : ''} · ` +
+        `extension: ${s.extensionConnected ? 'connected' : 'not connected'}`,
+    );
+  }, 10 * 60 * 1000);
   sessions.on('queued', (size: number) => {
     if (size >= 50) mainWindow?.webContents.send('queue:ready');
   });

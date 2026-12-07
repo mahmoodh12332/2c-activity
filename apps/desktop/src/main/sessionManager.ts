@@ -20,6 +20,7 @@ import {
   type OrgSettings,
   type QueueItem,
   type TrackerState,
+  type UrlSource,
 } from '@shared';
 import type { LocalQueue } from './queue';
 
@@ -31,12 +32,13 @@ export interface WindowSnapshot {
   title: string;
 }
 
-/** What the browser extension reports. */
+/** The active browser tab: from the extension, or read from the address bar. */
 export interface TabInfo {
   browser: string; // "chrome" | "edge"
   url: string;
   title: string;
   receivedAt: number;
+  source?: UrlSource;
 }
 
 export interface ActiveCall {
@@ -47,14 +49,29 @@ export interface ActiveCall {
 
 type OpenKind = 'app' | 'browser' | 'call' | 'idle' | 'pause';
 
-interface OpenSession {
+/** One window title (apps) or one page (browser) inside a session. */
+interface Part {
+  title: string;
+  url: string;
+  ms: number;
+}
+
+interface Target {
   kind: OpenKind;
   key: string;
   label: string;
-  startedAt: number;
-  app?: { appName: string; exePath: string; windowTitle: string };
-  browser?: { browser: string; url: string; domain: string; pageTitle: string };
+  app?: { appName: string; exePath: string };
+  browser?: { browser: string; domain: string; source: UrlSource };
   call?: ActiveCall;
+  /** The title/page currently shown; changes inside a session don't split it. */
+  part?: { key: string; title: string; url: string };
+}
+
+interface OpenSession extends Omit<Target, 'part'> {
+  startedAt: number;
+  parts?: Map<string, Part>;
+  partKey?: string;
+  partSince?: number;
 }
 
 /** Sessions shorter than this are dropped as noise (alt-tab flicker). */
@@ -62,12 +79,29 @@ const MIN_SESSION_MS = 1500;
 /** Long sessions are cut into pieces so dashboards stay close to live. */
 const FLUSH_EVERY_MS = 10 * 60 * 1000;
 /** A tab report from the extension counts as current for this long. */
-const TAB_FRESH_MS = 90 * 1000;
+const EXTENSION_TAB_FRESH_MS = 90 * 1000;
+/** An address-bar reading is only trusted for the poll it was taken in. */
+const ADDRESS_BAR_FRESH_MS = 5 * 1000;
+const MAX_TITLES = 10;
+const MAX_PAGES = 15;
+
+/** "GitHub - Google Chrome" -> "GitHub"; "Inbox - Work - Microsoft Edge" -> "Inbox". */
+export function cleanBrowserTitle(title: string): string {
+  return title
+    .replace(/\s+[-–—]\s+(Google Chrome|Microsoft[​\s]*Edge)\s*$/i, '')
+    .replace(/\s+[-–—]\s+(Personal|Work|Profile \d+)\s*$/i, '') // Edge profile name
+    .replace(/\s+and \d+ more pages?$/i, '') // Edge: "Title and 3 more pages"
+    .trim();
+}
 
 /**
  * The heart of the tracker. Every tracker reports here; it keeps at most one open
- * "focus" session (app or browser), one idle-or-pause session, and one session per
+ * "focus" session (app or website), one idle-or-pause session, and one session per
  * active call, and turns each finished session into queue items.
+ *
+ * A focus session lasts while the user stays in the same application (or the same
+ * website). Window-title or page changes inside it are recorded with their time,
+ * instead of starting a new session every time a title changes.
  */
 export class SessionManager extends EventEmitter {
   private uid: string | null = null;
@@ -143,16 +177,25 @@ export class SessionManager extends EventEmitter {
     return this.state !== 'stopped';
   }
 
+  /** True when the extension reported this browser's tab recently (then no address-bar reading is needed). */
+  hasFreshExtensionTab(browser: string): boolean {
+    const t = this.tabs.get(browser);
+    return !!t && t.source !== 'address_bar' && Date.now() - t.receivedAt < EXTENSION_TAB_FRESH_MS;
+  }
+
   /* ------------------------------ inputs ------------------------------ */
 
-  onWindow(snapshot: WindowSnapshot | null): void {
+  /** A new foreground window, optionally with the tab read from its address bar. */
+  onWindow(snapshot: WindowSnapshot | null, addressBarTab?: TabInfo): void {
     this.lastWindow = snapshot;
+    if (addressBarTab) this.tabs.set(addressBarTab.browser, { ...addressBarTab, source: 'address_bar' });
     this.reevaluateFocus();
   }
 
+  /** From the browser extension. */
   onTab(tab: TabInfo): void {
     this.extensionLastSeen = Date.now();
-    this.tabs.set(tab.browser, tab);
+    this.tabs.set(tab.browser, { ...tab, source: 'extension' });
     this.reevaluateFocus();
   }
 
@@ -256,9 +299,10 @@ export class SessionManager extends EventEmitter {
 
   getStatus(): LiveStatus {
     const current = this.away ?? this.focus;
+    const part = this.focus && !this.away ? this.focus.parts?.get(this.focus.partKey ?? '') : undefined;
     return {
       state: this.state,
-      current: current?.label ?? null,
+      current: current ? (part?.title && current.kind === 'browser' ? `${current.label} · ${part.title}` : current.label) : null,
       currentSince: current?.startedAt ?? null,
       activeCalls: [...this.calls.values()].map((c) => ({
         provider: c.call!.provider,
@@ -282,18 +326,37 @@ export class SessionManager extends EventEmitter {
   private reevaluateFocus(): void {
     if (this.state !== 'active') return;
     const target = this.computeTarget();
+    const now = Date.now();
     if (this.focus && target && this.focus.key === target.key) {
-      // Same session; keep the latest window title for the record.
-      if (target.app && this.focus.app) this.focus.app.windowTitle = target.app.windowTitle;
+      // Same app / same site: only the title or page changed. Keep the session.
+      if (target.part && target.part.key !== this.focus.partKey) {
+        this.switchPart(this.focus, target.part, now);
+        this.emitStatus();
+      }
       return;
     }
-    const now = Date.now();
     this.closeFocus(now);
-    if (target) this.focus = { ...target, startedAt: now };
+    if (target) {
+      const { part, ...rest } = target;
+      this.focus = { ...rest, startedAt: now, parts: new Map() };
+      if (part) this.switchPart(this.focus, part, now);
+    }
     this.emitStatus();
   }
 
-  private computeTarget(): Omit<OpenSession, 'startedAt'> | null {
+  private switchPart(open: OpenSession, part: NonNullable<Target['part']>, now: number): void {
+    const parts = open.parts ?? (open.parts = new Map());
+    if (open.partKey && open.partSince !== undefined) {
+      const current = parts.get(open.partKey);
+      if (current) current.ms += now - open.partSince;
+    }
+    if (!parts.has(part.key)) parts.set(part.key, { title: part.title, url: part.url, ms: 0 });
+    else if (part.title) parts.get(part.key)!.title = part.title; // keep the latest title for a page
+    open.partKey = part.key;
+    open.partSince = now;
+  }
+
+  private computeTarget(): Target | null {
     const w = this.lastWindow;
     if (!w) return null;
     const s = this.settings;
@@ -302,26 +365,39 @@ export class SessionManager extends EventEmitter {
     const browser = BROWSER_PROCESSES[w.processName];
     if (browser && s.trackBrowser) {
       const tab = this.tabs.get(browser);
-      if (tab && Date.now() - tab.receivedAt < TAB_FRESH_MS) {
+      const fresh = tab && Date.now() - tab.receivedAt < (tab.source === 'address_bar' ? ADDRESS_BAR_FRESH_MS : EXTENSION_TAB_FRESH_MS);
+      if (tab && fresh) {
         const domain = domainOf(tab.url);
         if (!domain) return null; // new tab page, settings pages, etc.
         if (s.excludedDomains.some((d) => domain === d || domain.endsWith(`.${d}`))) return null;
-        const url = s.urlMode === 'domain' ? domain : tab.url;
+        const domainOnly = s.urlMode === 'domain';
+        const title = domainOnly ? '' : tab.title || cleanBrowserTitle(w.title);
+        const url = domainOnly ? domain : tab.url;
         return {
           kind: 'browser',
-          key: `browser:${browser}:${url}`,
+          key: `browser:${browser}:${domain}`,
           label: `${w.appName} - ${domain}`,
-          browser: { browser, url, domain, pageTitle: s.urlMode === 'domain' ? '' : tab.title },
+          browser: { browser, domain, source: tab.source ?? 'extension' },
+          part: { key: url, title, url },
         };
       }
+      // No address available: still browser time, described by the page title.
+      const title = cleanBrowserTitle(w.title);
+      return {
+        kind: 'browser',
+        key: `browser:${browser}:`,
+        label: w.appName,
+        browser: { browser, domain: '', source: 'window_title' },
+        part: { key: title, title: s.urlMode === 'domain' ? '' : title, url: '' },
+      };
     }
     if (!s.trackApps) return null;
     return {
       kind: 'app',
-      // A new app session starts when the app OR the window title changes.
-      key: `app:${w.processName}:${w.title}`,
+      key: `app:${w.processName}`,
       label: w.appName,
-      app: { appName: w.appName, exePath: w.exePath, windowTitle: w.title },
+      app: { appName: w.appName, exePath: w.exePath },
+      part: { key: w.title, title: w.title, url: '' },
     };
   }
 
@@ -336,7 +412,11 @@ export class SessionManager extends EventEmitter {
       const tooLong = open.kind !== 'idle' && open.kind !== 'pause' && !quiet && now - open.startedAt >= FLUSH_EVERY_MS;
       if (!crossedMidnight && !tooLong) return open;
       this.emitClosed(open, now);
-      return { ...open, startedAt: now };
+      // Continue with the same app/page in a fresh piece.
+      const current = open.partKey ? open.parts?.get(open.partKey) : undefined;
+      const next: OpenSession = { ...open, startedAt: now, parts: new Map(), partKey: undefined, partSince: undefined };
+      if (current && open.partKey) this.switchPart(next, { key: open.partKey, title: current.title, url: current.url }, now);
+      return next;
     };
     this.focus = splitIfDue(this.focus);
     this.away = splitIfDue(this.away);
@@ -359,22 +439,36 @@ export class SessionManager extends EventEmitter {
     this.calls.clear();
   }
 
+  /** Time per title/page up to `endAt`, longest first. */
+  private finalParts(open: OpenSession, endAt: number): Part[] {
+    if (!open.parts) return [];
+    const running = open.partSince !== undefined ? Math.max(0, endAt - open.partSince) : 0;
+    return [...open.parts.entries()]
+      .map(([key, p]) => ({ ...p, ms: p.ms + (key === open.partKey ? running : 0) }))
+      .filter((p) => p.ms >= 1000)
+      .sort((a, b) => b.ms - a.ms);
+  }
+
   /** Turn a finished session into Firestore records, split at local midnight. */
   private emitClosed(open: OpenSession, endAt: number): void {
     if (!this.uid) return;
     if (endAt - open.startedAt < MIN_SESSION_MS) return;
+    const parts = this.finalParts(open, endAt);
+    const total = endAt - open.startedAt;
     const items: QueueItem[] = [];
     let start = open.startedAt;
     while (start < endAt) {
       const end = Math.min(endAt, nextMidnight(start));
-      items.push(...this.buildRecords(open, start, end));
+      // Rare midnight split: share the title/page times out in proportion.
+      const share = (end - start) / total;
+      items.push(...this.buildRecords(open, start, end, share === 1 ? parts : parts.map((p) => ({ ...p, ms: p.ms * share }))));
       start = end;
     }
     this.queue.push(items);
     this.emit('queued', this.queue.size);
   }
 
-  private buildRecords(open: OpenSession, startedAt: number, endedAt: number): QueueItem[] {
+  private buildRecords(open: OpenSession, startedAt: number, endedAt: number, parts: Part[]): QueueItem[] {
     const uid = this.uid!;
     const base = {
       day: localDay(startedAt),
@@ -392,15 +486,31 @@ export class SessionManager extends EventEmitter {
       queuedAt,
       data: { ...base, type, label: open.label, ...extra } satisfies ActivityRecord,
     });
+    const sec = (ms: number) => Math.max(1, Math.round(ms / 1000));
+    const top = parts[0];
 
     if (open.kind === 'app' && open.app) {
       const id = randomUUID();
-      const data: AppLogRecord = { ...base, ...open.app };
+      const data: AppLogRecord = {
+        ...base,
+        ...open.app,
+        windowTitle: top?.title ?? '',
+        titles: parts.slice(0, MAX_TITLES).map((p) => ({ title: p.title.slice(0, 300), sec: sec(p.ms) })),
+      };
       items.push({ id, collection: 'application_logs', uid, queuedAt, data });
       items.push(activity('app', { refCollection: 'application_logs', refId: id }));
     } else if (open.kind === 'browser' && open.browser) {
       const id = randomUUID();
-      const data: BrowserLogRecord = { ...base, ...open.browser };
+      const domainOnly = this.settings.urlMode === 'domain';
+      const data: BrowserLogRecord = {
+        ...base,
+        browser: open.browser.browser,
+        domain: open.browser.domain,
+        source: open.browser.source,
+        url: top?.url ?? '',
+        pageTitle: top?.title ?? '',
+        ...(domainOnly ? {} : { pages: parts.slice(0, MAX_PAGES).map((p) => ({ url: p.url.slice(0, 2000), title: p.title.slice(0, 300), sec: sec(p.ms) })) }),
+      };
       items.push({ id, collection: 'browser_logs', uid, queuedAt, data });
       items.push(activity('browser', { refCollection: 'browser_logs', refId: id }));
     } else if (open.kind === 'call' && open.call) {

@@ -150,16 +150,35 @@ export interface ActivityRecord extends LogBase {
   refCollection?: LogCollection;
   refId?: string;
 }
+export interface TitleTime {
+  title: string;
+  sec: number;
+}
+export interface PageTime {
+  url: string;
+  title: string;
+  sec: number;
+}
+/** Where a website address came from. */
+export type UrlSource = 'extension' | 'address_bar' | 'window_title';
+
 export interface AppLogRecord extends LogBase {
   appName: string;
   exePath: string;
+  /** The title the window showed longest during the session. */
   windowTitle: string;
+  /** Every window title seen in the session, longest first (max 10). */
+  titles?: TitleTime[];
 }
 export interface BrowserLogRecord extends LogBase {
   browser: string;
+  /** Page the user spent longest on during the session ('' if unknown). */
   url: string;
   domain: string;
   pageTitle: string;
+  /** Pages visited on this site in the session, longest first (max 15). */
+  pages?: PageTime[];
+  source?: UrlSource;
 }
 export interface CallRecord extends LogBase {
   provider: CallProvider;

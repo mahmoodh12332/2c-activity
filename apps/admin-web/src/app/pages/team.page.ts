@@ -1,7 +1,7 @@
 import { Component, computed } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { dateTimeInZone, formatDuration, localDay, zoneLabel, type UserProfile, type UserStatus } from '@shared';
-import { activeSec, effectiveStatus, orgSummariesQuery, usersQuery, type SummaryRow, type UserRow } from '../core/data';
+import { activeSec, effectiveStatus, orgDayActivitiesQuery, orgSummariesQuery, usersQuery, type LogRow, type SummaryRow, type UserRow } from '../core/data';
 import { liveQuery } from '../core/live';
 import { ErrorNoteComponent, StatComponent, StatusBadgeComponent } from '../shared/ui';
 
@@ -51,9 +51,9 @@ import { ErrorNoteComponent, StatComponent, StatusBadgeComponent } from '../shar
                   <td><app-status-badge [status]="row.status" /></td>
                   <td class="max-w-xs truncate text-slate-600">{{ doing(row.u, row.status) }}</td>
                   <td class="text-right font-medium">{{ fmt(row.active) }}</td>
-                  <td class="text-right">{{ fmt(row.s?.totals?.call ?? 0) }}</td>
-                  <td class="text-right">{{ fmt(row.s?.totals?.idle ?? 0) }}</td>
-                  <td class="text-right">{{ fmt(row.s?.totals?.pause ?? 0) }}</td>
+                  <td class="text-right">{{ fmt(row.s.totals.call) }}</td>
+                  <td class="text-right">{{ fmt(row.s.totals.idle) }}</td>
+                  <td class="text-right">{{ fmt(row.s.totals.pause) }}</td>
                   <td class="whitespace-nowrap text-xs text-slate-500">
                     {{ row.u.lastSeenAt ? seen(row.u) : 'Never' }}
                   </td>
@@ -70,15 +70,34 @@ export class TeamPage {
   today = localDay();
   users = liveQuery<UserRow>();
   summaries = liveQuery<SummaryRow>();
+  /** Today's raw records, so totals are right even before Cloud Functions compute summaries. */
+  todayActs = liveQuery<LogRow>();
   fmt = formatDuration;
 
   people = computed(() => this.users.rows().filter((u) => !u.disabled));
 
+  /** Per-person totals for today from raw records. */
+  private rawTotals = computed(() => {
+    const m = new Map<string, Required<NonNullable<SummaryRow['totals']>>>();
+    for (const a of this.todayActs.rows()) {
+      if (!a.type) continue;
+      const t = m.get(a.userId) ?? { app: 0, browser: 0, call: 0, idle: 0, pause: 0 };
+      t[a.type] += a.durationSec;
+      m.set(a.userId, t);
+    }
+    return m;
+  });
+
   rows = computed(() => {
     const byUser = new Map(this.summaries.rows().map((s) => [s.userId, s]));
+    const raw = this.rawTotals();
     return this.people().map((u) => {
-      const s = byUser.get(u.uid);
-      return { u, s, status: effectiveStatus(u), active: activeSec(s?.totals) };
+      const sum = byUser.get(u.uid)?.totals;
+      const r = raw.get(u.uid);
+      // Take the larger of summary and raw count for each kind of time.
+      const pick = (k: 'app' | 'browser' | 'call' | 'idle' | 'pause') => Math.max(sum?.[k] ?? 0, r?.[k] ?? 0);
+      const totals = { app: pick('app'), browser: pick('browser'), call: pick('call'), idle: pick('idle'), pause: pick('pause') };
+      return { u, s: { totals }, status: effectiveStatus(u), active: activeSec(totals) };
     });
   });
 
@@ -88,7 +107,7 @@ export class TeamPage {
     return c;
   });
 
-  teamActive = computed(() => this.summaries.rows().reduce((acc, s) => acc + activeSec(s.totals), 0));
+  teamActive = computed(() => this.rows().reduce((acc, r) => acc + r.active, 0));
 
   /** What the person is doing, or why they are offline. */
   doing(u: UserProfile, status: UserStatus): string {
@@ -118,5 +137,6 @@ export class TeamPage {
   constructor() {
     this.users.watch(usersQuery());
     this.summaries.watch(orgSummariesQuery(this.today, this.today));
+    this.todayActs.watch(orgDayActivitiesQuery(this.today));
   }
 }

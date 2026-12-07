@@ -1,13 +1,20 @@
-import type { SessionManager, WindowSnapshot } from '../sessionManager';
+import { BROWSER_PROCESSES } from '@shared';
+import { cleanBrowserTitle, type SessionManager, type TabInfo, type WindowSnapshot } from '../sessionManager';
+import { BrowserUrlReader } from './browserUrl';
 import { getActiveWindow, processNameOf } from './windows';
 
 const POLL_MS = 2000;
 const OWN_PROCESS = 'activity monitor pro.exe';
 
-/** Polls the foreground window every 2 s and reports it to the session manager. */
+/**
+ * Polls the foreground window every 2 s and reports it to the session manager.
+ * For Chrome/Edge it also reads the address bar (unless the extension already
+ * reports that browser's tab), so websites are recorded with their address.
+ */
 export class WindowTracker {
   private timer: NodeJS.Timeout | null = null;
   private busy = false;
+  private urls = new BrowserUrlReader();
 
   constructor(private readonly sessions: SessionManager) {}
 
@@ -20,6 +27,7 @@ export class WindowTracker {
   stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.urls.stop();
   }
 
   private async poll(): Promise<void> {
@@ -38,9 +46,16 @@ export class WindowTracker {
         exePath: w.owner.path ?? '',
         title: (w.title ?? '').slice(0, 300),
       };
-      // Our own window counts as the app itself; that is fine to record.
       if (processName === OWN_PROCESS) snapshot.appName = 'Activity Monitor Pro';
-      this.sessions.onWindow(snapshot);
+
+      let tab: TabInfo | undefined;
+      const browser = BROWSER_PROCESSES[processName];
+      const s = this.sessions.currentSettings;
+      if (browser && s.trackBrowser && !this.sessions.hasFreshExtensionTab(browser)) {
+        const url = await this.urls.read(w.id, snapshot.title);
+        if (url) tab = { browser, url, title: cleanBrowserTitle(snapshot.title), receivedAt: Date.now(), source: 'address_bar' };
+      }
+      this.sessions.onWindow(snapshot, tab);
     } finally {
       this.busy = false;
     }
