@@ -145,12 +145,15 @@ export default function Dashboard({ status }: { status: LiveStatus | null }) {
     });
   }, [week, today, totals, pastWorked]);
 
+  // First activity today = when the working day started.
+  const dayStart = activities.length ? Math.min(...activities.map((a) => a.startedAt.toMillis())) : status?.currentSince ?? null;
+
   const currentSec = status?.currentSince ? (now - status.currentSince) / 1000 : 0;
   const worked = totals.app + totals.browser + (status?.state === 'active' ? currentSec : 0);
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
-      <LiveCard status={status} now={now} />
+      <LiveCard status={status} now={now} dayStart={dayStart} />
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Stat label="Active time today" value={formatDuration(worked)} />
@@ -194,7 +197,9 @@ export default function Dashboard({ status }: { status: LiveStatus | null }) {
   );
 }
 
-function LiveCard({ status, now }: { status: LiveStatus | null; now: number }) {
+const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+function LiveCard({ status, now, dayStart }: { status: LiveStatus | null; now: number; dayStart: number | null }) {
   const [menu, setMenu] = useState(false);
   if (!status) return null;
   const since = status.currentSince ? formatClock((now - status.currentSince) / 1000) : '00:00:00';
@@ -208,10 +213,12 @@ function LiveCard({ status, now }: { status: LiveStatus | null; now: number }) {
   return (
     <div className="card flex flex-wrap items-center justify-between gap-4">
       <div className="min-w-0">
-        <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Right now</p>
+        <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
+          Right now{dayStart ? <span className="ml-2 normal-case tracking-normal text-slate-400">· Day started at {clock(dayStart)}</span> : null}
+        </p>
         <p className="truncate text-lg font-semibold">{headline}</p>
         <p className="text-sm text-slate-500">
-          {status.state === 'active' || status.state === 'idle' ? `for ${since}` : ''}
+          {(status.state === 'active' || status.state === 'idle') && status.currentSince ? `for ${since} · since ${clock(status.currentSince)}` : ''}
           {status.activeCalls.length > 0 && (
             <span className="ml-2 rounded bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-800">
               In {status.activeCalls.map((c) => (c.provider === 'zoom' ? 'Zoom' : 'RingCentral')).join(' + ')} call

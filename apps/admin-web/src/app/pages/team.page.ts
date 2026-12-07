@@ -1,6 +1,6 @@
 import { Component, computed } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { dateTimeInZone, formatDuration, localDay, zoneLabel, type UserProfile, type UserStatus } from '@shared';
+import { dateTimeInZone, formatDuration, localDay, timeInZone, zoneLabel, type UserProfile, type UserStatus } from '@shared';
 import { activeSec, effectiveStatus, orgDayActivitiesQuery, orgSummariesQuery, usersQuery, type LogRow, type SummaryRow, type UserRow } from '../core/data';
 import { liveQuery } from '../core/live';
 import { ErrorNoteComponent, StatComponent, StatusBadgeComponent } from '../shared/ui';
@@ -38,6 +38,7 @@ import { ErrorNoteComponent, StatComponent, StatusBadgeComponent } from '../shar
                 <th class="text-right">Calls</th>
                 <th class="text-right">Idle</th>
                 <th class="text-right">Paused</th>
+                <th>Started</th>
                 <th>Last seen</th>
               </tr>
             </thead>
@@ -54,6 +55,7 @@ import { ErrorNoteComponent, StatComponent, StatusBadgeComponent } from '../shar
                   <td class="text-right">{{ fmt(row.s.totals.call) }}</td>
                   <td class="text-right">{{ fmt(row.s.totals.idle) }}</td>
                   <td class="text-right">{{ fmt(row.s.totals.pause) }}</td>
+                  <td class="whitespace-nowrap text-xs text-slate-600">{{ row.started ? startedAt(row.started, row.u) : '-' }}</td>
                   <td class="whitespace-nowrap text-xs text-slate-500">
                     {{ row.u.lastSeenAt ? seen(row.u) : 'Never' }}
                   </td>
@@ -76,6 +78,16 @@ export class TeamPage {
 
   people = computed(() => this.users.rows().filter((u) => !u.disabled));
 
+  /** When each person's first activity today started. */
+  private firstStart = computed(() => {
+    const m = new Map<string, number>();
+    for (const a of this.todayActs.rows()) {
+      const ms = a.startedAt?.toMillis?.();
+      if (ms && (!m.has(a.userId) || ms < m.get(a.userId)!)) m.set(a.userId, ms);
+    }
+    return m;
+  });
+
   /** Per-person totals for today from raw records. */
   private rawTotals = computed(() => {
     const m = new Map<string, Required<NonNullable<SummaryRow['totals']>>>();
@@ -97,7 +109,7 @@ export class TeamPage {
       // Take the larger of summary and raw count for each kind of time.
       const pick = (k: 'app' | 'browser' | 'call' | 'idle' | 'pause') => Math.max(sum?.[k] ?? 0, r?.[k] ?? 0);
       const totals = { app: pick('app'), browser: pick('browser'), call: pick('call'), idle: pick('idle'), pause: pick('pause') };
-      return { u, s: { totals }, status: effectiveStatus(u), active: activeSec(totals) };
+      return { u, s: { totals }, status: effectiveStatus(u), active: activeSec(totals), started: this.firstStart().get(u.uid) ?? null };
     });
   });
 
@@ -126,6 +138,11 @@ export class TeamPage {
       default:
         return u.appVersion ? '-' : 'App not installed yet';
     }
+  }
+
+  /** Start of the day, in the employee's own time zone. */
+  startedAt(ms: number, u: UserProfile): string {
+    return `${timeInZone(ms, u.timeZone)}${u.timeZone ? ' ' + zoneLabel(u.timeZone) : ''}`;
   }
 
   /** Last seen, in the employee's own time zone. */
