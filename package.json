@@ -1,0 +1,27 @@
+{
+  "name": "activity-monitor-pro",
+  "private": true,
+  "version": "0.2.0",
+  "description": "Activity Monitor Pro: Windows desktop tracker, web admin panel and Firebase backend",
+  "workspaces": [
+    "apps/desktop"
+  ],
+  "scripts": {
+    "dev:desktop": "npm run dev -w apps/desktop",
+    "dev:admin": "npm --prefix apps/admin-web start",
+    "build:desktop": "npm run build -w apps/desktop",
+    "dist:desktop": "npm run dist -w apps/desktop",
+    "build:admin": "npm --prefix apps/admin-web run build",
+    "typecheck": "npm run typecheck -w apps/desktop && npm --prefix apps/admin-web run build && npm --prefix functions run build",
+    "test": "vitest run",
+    "test:rules": "firebase emulators:exec --only firestore --project demo-activity-monitor \"node --test tests/rules/\"",
+    "deploy:rules": "firebase deploy --only firestore:rules,firestore:indexes",
+    "deploy:functions": "npm --prefix functions run build && firebase deploy --only functions",
+    "deploy:admin": "npm run build:admin && node scripts/stage-updates.mjs && firebase deploy --only hosting",
+    "emulators": "firebase emulators:start"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^4.0.1",
+    "vitest": "^2.1.8"
+  }
+}

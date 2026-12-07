@@ -1,0 +1,88 @@
+{
+  "name": "@amp/desktop",
+  "productName": "Activity Monitor Pro",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Activity Monitor Pro desktop tracker for Windows",
+  "author": "Activity Monitor Pro",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "preview": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "dist": "electron-vite build && electron-builder --win --x64",
+    "icons": "python3 scripts/make-icons.py",
+    "dist:linux-to-win": "bash scripts/build-installer.sh"
+  },
+  "dependencies": {
+    "electron-updater": "^6.3.9",
+    "get-windows": "^9.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "electron-vite": "^2.3.0",
+    "firebase": "^11.0.2",
+    "postcss": "^8.4.49",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.28.0",
+    "recharts": "^2.13.3",
+    "tailwindcss": "^3.4.15",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11"
+  },
+  "build": {
+    "appId": "com.activitymonitorpro.desktop",
+    "productName": "Activity Monitor Pro",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "out/**/*",
+      "resources/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "resources/**",
+      "node_modules/get-windows/**"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "ActivityMonitorPro-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "Activity Monitor Pro",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "runAfterFinish": true
+    },
+    "npmRebuild": false,
+    "electronVersion": "33.4.11",
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://desktop-activity.web.app/updates"
+      }
+    ]
+  }
+}

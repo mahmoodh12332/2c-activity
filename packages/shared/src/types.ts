@@ -1,0 +1,199 @@
+import type { Timestamp } from 'firebase/firestore';
+
+export type Role = 'employee' | 'admin';
+export type UserStatus = 'active' | 'paused' | 'idle' | 'offline';
+export type ActivityType = 'app' | 'browser' | 'call' | 'idle' | 'pause';
+export type CallProvider = 'zoom' | 'ringcentral';
+export type CallDetectedBy = 'process' | 'window' | 'extension';
+export type UrlMode = 'full' | 'domain';
+export type LogCollection = 'activities' | 'application_logs' | 'browser_logs' | 'calls' | 'app_events';
+export type AppEventType =
+  | 'app_started'
+  | 'app_quit'
+  | 'signed_in'
+  | 'signed_out'
+  | 'tracking_paused'
+  | 'tracking_resumed'
+  | 'consent_accepted';
+export type AlertType = 'went_offline' | 'not_started';
+
+/** users/{uid} */
+export interface UserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: Role;
+  orgId: string;
+  status: UserStatus;
+  lastSeenAt?: Timestamp | null;
+  consentAcceptedAt?: Timestamp | null;
+  consentVersion?: number;
+  appVersion?: string;
+  disabled?: boolean;
+  /** Short human label of what the user is doing now, e.g. "Chrome - github.com". */
+  currentActivity?: string;
+  /** IANA time zone of the user's computer, e.g. "Asia/Karachi". */
+  timeZone?: string;
+  /** Why the user is offline, when known: "quit" (closed from the tray) or "signed_out". */
+  offlineReason?: string;
+  createdAt?: Timestamp;
+}
+
+export interface CallPatterns {
+  /** Lower-case process names (Windows) for Zoom. */
+  zoomProcesses: string[];
+  /** Regex (case-insensitive) matched against Zoom window titles that mean a meeting is live. */
+  zoomMeetingWindow: string;
+  ringcentralProcesses: string[];
+  ringcentralCallWindow: string;
+  /** Host names of RingCentral in the browser; the extension watches these tabs. */
+  ringcentralWebHosts: string[];
+}
+
+/** settings/main */
+export interface OrgSettings {
+  idleThresholdSec: number;
+  trackApps: boolean;
+  trackBrowser: boolean;
+  trackCalls: boolean;
+  urlMode: UrlMode;
+  /** Lower-case process names, e.g. "keepass.exe". */
+  excludedApps: string[];
+  /** Domains, e.g. "bank.example.com". Subdomains are excluded too. */
+  excludedDomains: string[];
+  syncIntervalSec: number;
+  retentionDays: number;
+  callPatterns: CallPatterns;
+  /** Working hours used for alerts ("HH:MM", 24 h) in workHours.timeZone. */
+  workHours: WorkHours;
+  /** Alert admins when a user's app stops reporting for this long during work hours. */
+  offlineAlertMinutes: number;
+  /** Turn on "start with Windows" on every desktop app. */
+  enforceLaunchAtLogin: boolean;
+  /** Show "Quit" in the tray menu. When off, employees can only pause. */
+  allowQuit: boolean;
+  /** Browser extension IDs the desktop app accepts (empty = any extension). */
+  allowedExtensionIds: string[];
+  updatedAt?: Timestamp;
+  updatedBy?: string;
+}
+
+export interface WorkHours {
+  start: string;
+  end: string;
+  /** 0 = Sunday … 6 = Saturday. */
+  days: number[];
+  timeZone: string;
+}
+
+/** alerts/{id} — written by Cloud Functions, resolved by admins. */
+export interface AlertDoc {
+  type: AlertType;
+  userId: string;
+  orgId: string;
+  day: string;
+  message: string;
+  createdAt: Timestamp;
+  resolved: boolean;
+  resolvedAt?: Timestamp | null;
+  resolvedBy?: string | null;
+}
+
+/** audit_logs/{id} — written by Cloud Functions only. */
+export interface AuditLog {
+  action: string;
+  actorUid: string;
+  actorEmail?: string;
+  targetUid?: string;
+  targetEmail?: string;
+  details?: Record<string, unknown>;
+  orgId: string;
+  day: string;
+  createdAt: Timestamp;
+}
+
+export interface SummaryTotals {
+  app: number;
+  browser: number;
+  call: number;
+  idle: number;
+  pause: number;
+}
+
+/** daily_summaries/{uid}_{day} — written by Cloud Functions only. */
+export interface DailySummary {
+  userId: string;
+  orgId: string;
+  day: string;
+  totals: SummaryTotals;
+  /** Seconds per application name (keys sanitised: no dots or slashes). */
+  apps: Record<string, number>;
+  /** Seconds per domain (keys sanitised). */
+  domains: Record<string, number>;
+  updatedAt?: Timestamp;
+}
+
+/* ---------- Shapes that cross the Electron IPC boundary (plain JSON, ms timestamps) ---------- */
+
+interface LogBase {
+  day: string;
+  startedAt: number;
+  endedAt: number;
+  durationSec: number;
+  /** IANA time zone of the computer when the record was made. */
+  tz?: string;
+}
+
+export interface ActivityRecord extends LogBase {
+  type: ActivityType;
+  label: string;
+  refCollection?: LogCollection;
+  refId?: string;
+}
+export interface AppLogRecord extends LogBase {
+  appName: string;
+  exePath: string;
+  windowTitle: string;
+}
+export interface BrowserLogRecord extends LogBase {
+  browser: string;
+  url: string;
+  domain: string;
+  pageTitle: string;
+}
+export interface CallRecord extends LogBase {
+  provider: CallProvider;
+  detectedBy: CallDetectedBy;
+  title: string;
+}
+
+/** A point-in-time event (startedAt = endedAt, durationSec = 0). */
+export interface AppEventRecord extends LogBase {
+  type: AppEventType;
+  detail: string;
+}
+
+export interface QueueItem {
+  /** Firestore document id, generated on the device so retries are idempotent. */
+  id: string;
+  collection: LogCollection;
+  /** Auth uid of the user who was signed in when the item was recorded. */
+  uid: string;
+  data: ActivityRecord | AppLogRecord | BrowserLogRecord | CallRecord | AppEventRecord;
+  queuedAt: number;
+}
+
+export type TrackerState = 'stopped' | 'active' | 'idle' | 'paused';
+
+export interface LiveStatus {
+  state: TrackerState;
+  /** Label of the open session, e.g. "Visual Studio Code". */
+  current: string | null;
+  currentSince: number | null;
+  activeCalls: { provider: CallProvider; since: number; title: string }[];
+  pausedUntil: number | null;
+  queueSize: number;
+  extensionConnected: boolean;
+  lastSyncAt: number | null;
+  lastSyncError: string | null;
+}

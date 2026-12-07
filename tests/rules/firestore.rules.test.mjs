@@ -1,0 +1,119 @@
+// Firestore security rules tests. Needs the Firestore emulator (Java):
+//   npx firebase emulators:exec --only firestore "node --test tests/rules/"
+import { after, before, beforeEach, describe, it } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing';
+import { Timestamp, doc, getDoc, setDoc, updateDoc, deleteDoc, collection, getDocs, query, where } from 'firebase/firestore';
+
+let env;
+const now = Timestamp.now();
+const log = (uid, extra = {}) => ({
+  userId: uid,
+  orgId: 'main',
+  day: '2026-12-07',
+  startedAt: now,
+  endedAt: now,
+  durationSec: 60,
+  ...extra,
+});
+
+const employee = () => env.authenticatedContext('emp1', { role: 'employee', orgId: 'main' }).firestore();
+const other = () => env.authenticatedContext('emp2', { role: 'employee', orgId: 'main' }).firestore();
+const admin = () => env.authenticatedContext('admin1', { role: 'admin', orgId: 'main' }).firestore();
+const anon = () => env.unauthenticatedContext().firestore();
+
+before(async () => {
+  env = await initializeTestEnvironment({
+    projectId: 'demo-activity-monitor',
+    firestore: { rules: readFileSync(new URL('../../firestore.rules', import.meta.url), 'utf8') },
+  });
+});
+after(() => env.cleanup());
+beforeEach(async () => {
+  await env.clearFirestore();
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await setDoc(doc(db, 'users/emp1'), { uid: 'emp1', role: 'employee', orgId: 'main', email: 'e@x.com', status: 'offline' });
+    await setDoc(doc(db, 'activities/a1'), log('emp1', { type: 'app', label: 'Code' }));
+    await setDoc(doc(db, 'alerts/al1'), { type: 'went_offline', userId: 'emp1', orgId: 'main', day: '2026-12-07', message: 'm', createdAt: now, resolved: false });
+    await setDoc(doc(db, 'audit_logs/au1'), { action: 'user_created', actorUid: 'admin1', orgId: 'main', day: '2026-12-07', createdAt: now });
+  });
+});
+
+describe('log collections', () => {
+  it('lets an employee add their own records', async () => {
+    await assertSucceeds(setDoc(doc(employee(), 'activities/new'), log('emp1', { type: 'app', label: 'Code' })));
+    await assertSucceeds(setDoc(doc(employee(), 'application_logs/new'), log('emp1', { appName: 'Code' })));
+    await assertSucceeds(setDoc(doc(employee(), 'app_events/new'), log('emp1', { type: 'app_quit', durationSec: 0, detail: 'x' })));
+  });
+
+  it("refuses records written for someone else, or with a bad shape", async () => {
+    await assertFails(setDoc(doc(employee(), 'activities/x'), log('emp2', { type: 'app', label: 'x' })));
+    await assertFails(setDoc(doc(employee(), 'activities/x'), log('emp1', { type: 'hacking', label: 'x' })));
+    await assertFails(setDoc(doc(employee(), 'activities/x'), log('emp1', { type: 'app', label: 'x', durationSec: 999999 })));
+    await assertFails(setDoc(doc(employee(), 'app_events/x'), log('emp1', { type: 'made_up', detail: 'x' })));
+  });
+
+  it('keeps records append-only for everyone', async () => {
+    await assertFails(updateDoc(doc(employee(), 'activities/a1'), { durationSec: 1 }));
+    await assertFails(deleteDoc(doc(employee(), 'activities/a1')));
+    await assertFails(deleteDoc(doc(admin(), 'activities/a1')));
+    // A retried write of an existing id is an update: refused (the desktop app treats this as "already saved").
+    await assertFails(setDoc(doc(employee(), 'activities/a1'), log('emp1', { type: 'app', label: 'Code' })));
+  });
+
+  it('lets people read only their own records; admins read all', async () => {
+    await assertSucceeds(getDoc(doc(employee(), 'activities/a1')));
+    await assertFails(getDoc(doc(other(), 'activities/a1')));
+    await assertSucceeds(getDoc(doc(admin(), 'activities/a1')));
+    await assertSucceeds(getDocs(query(collection(employee(), 'activities'), where('userId', '==', 'emp1'))));
+    await assertFails(getDocs(collection(other(), 'activities')));
+    await assertFails(getDoc(doc(anon(), 'activities/a1')));
+  });
+});
+
+describe('users', () => {
+  it('lets a user update status fields but never their role', async () => {
+    await assertSucceeds(updateDoc(doc(employee(), 'users/emp1'), { status: 'active', timeZone: 'Asia/Karachi', offlineReason: '' }));
+    await assertFails(updateDoc(doc(employee(), 'users/emp1'), { role: 'admin' }));
+    await assertFails(updateDoc(doc(employee(), 'users/emp1'), { disabled: false }));
+  });
+
+  it('lets a new user create their own profile only as an employee', async () => {
+    const newbie = env.authenticatedContext('new1', {}).firestore();
+    await assertFails(setDoc(doc(newbie, 'users/new1'), { role: 'admin', orgId: 'main' }));
+    await assertSucceeds(setDoc(doc(newbie, 'users/new1'), { role: 'employee', orgId: 'main' }));
+  });
+});
+
+describe('alerts, audit log and summaries', () => {
+  it('shows alerts only to admins, who can only mark them resolved as themselves', async () => {
+    await assertFails(getDoc(doc(employee(), 'alerts/al1')));
+    await assertSucceeds(getDoc(doc(admin(), 'alerts/al1')));
+    await assertSucceeds(updateDoc(doc(admin(), 'alerts/al1'), { resolved: true, resolvedAt: now, resolvedBy: 'admin1' }));
+    await assertFails(updateDoc(doc(admin(), 'alerts/al1'), { message: 'edited' }));
+    await assertFails(updateDoc(doc(admin(), 'alerts/al1'), { resolved: true, resolvedAt: now, resolvedBy: 'someone-else' }));
+    await assertFails(setDoc(doc(admin(), 'alerts/new'), { type: 'went_offline' }));
+  });
+
+  it('keeps the audit log read-only, for admins', async () => {
+    await assertSucceeds(getDoc(doc(admin(), 'audit_logs/au1')));
+    await assertFails(getDoc(doc(employee(), 'audit_logs/au1')));
+    await assertFails(setDoc(doc(admin(), 'audit_logs/fake'), { action: 'x' }));
+    await assertFails(deleteDoc(doc(admin(), 'audit_logs/au1')));
+  });
+
+  it('never lets clients write summaries or exactly-once markers', async () => {
+    await assertFails(setDoc(doc(admin(), 'daily_summaries/x'), { userId: 'emp1' }));
+    await assertFails(setDoc(doc(admin(), 'summary_marks/x'), { day: 'x' }));
+  });
+});
+
+describe('settings', () => {
+  it('lets only admins change settings, and only in their own name', async () => {
+    await assertSucceeds(getDoc(doc(employee(), 'settings/main')));
+    await assertFails(setDoc(doc(employee(), 'settings/main'), { idleThresholdSec: 60, updatedBy: 'emp1' }));
+    await assertFails(setDoc(doc(admin(), 'settings/main'), { idleThresholdSec: 60, updatedBy: 'someone-else' }));
+    await assertSucceeds(setDoc(doc(admin(), 'settings/main'), { idleThresholdSec: 60, updatedBy: 'admin1' }));
+  });
+});

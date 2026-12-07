@@ -1,0 +1,106 @@
+rules_version = '2';
+
+// Activity Monitor Pro security rules.
+// Roles come from Firebase Auth custom claims set by Cloud Functions:
+//   request.auth.token.role  = 'employee' | 'admin'
+//   request.auth.token.orgId = 'main' (single company for the MVP)
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function orgId() { return request.auth.token.get('orgId', 'main'); }
+    function isAdmin() { return signedIn() && request.auth.token.get('role', '') == 'admin'; }
+    function ownsExisting() { return signedIn() && resource.data.userId == request.auth.uid; }
+
+    // A new log document written by the desktop app for the signed-in user.
+    function validNewLog() {
+      let d = request.resource.data;
+      return signedIn()
+        && d.userId == request.auth.uid
+        && d.orgId == orgId()
+        && d.day is string && d.day.size() == 10
+        && d.startedAt is timestamp
+        && d.endedAt is timestamp
+        && d.durationSec is number && d.durationSec >= 0 && d.durationSec <= 86400;
+    }
+
+    // Log collections are append-only: employees create their own rows,
+    // nobody (employee or admin) can edit or delete them from a client.
+    // Only the 90-day cleanup Cloud Function (Admin SDK) removes them.
+    match /activities/{id} {
+      allow create: if validNewLog() && request.resource.data.type in ['app', 'browser', 'call', 'idle', 'pause'];
+      allow read: if ownsExisting() || isAdmin();
+      allow update, delete: if false;
+    }
+    match /application_logs/{id} {
+      allow create: if validNewLog() && request.resource.data.appName is string;
+      allow read: if ownsExisting() || isAdmin();
+      allow update, delete: if false;
+    }
+    match /browser_logs/{id} {
+      allow create: if validNewLog() && request.resource.data.domain is string;
+      allow read: if ownsExisting() || isAdmin();
+      allow update, delete: if false;
+    }
+    match /calls/{id} {
+      allow create: if validNewLog() && request.resource.data.provider in ['zoom', 'ringcentral'];
+      allow read: if ownsExisting() || isAdmin();
+      allow update, delete: if false;
+    }
+
+    // Point-in-time events from the desktop app: started, quit, paused, signed out...
+    match /app_events/{id} {
+      allow create: if validNewLog() && request.resource.data.type in
+        ['app_started', 'app_quit', 'signed_in', 'signed_out', 'tracking_paused', 'tracking_resumed', 'consent_accepted'];
+      allow read: if ownsExisting() || isAdmin();
+      allow update, delete: if false;
+    }
+
+    // Written only by Cloud Functions.
+    match /daily_summaries/{id} {
+      allow read: if ownsExisting() || isAdmin();
+      allow write: if false;
+    }
+
+    // Exactly-once markers for summary updates: Cloud Functions only.
+    match /summary_marks/{id} {
+      allow read, write: if false;
+    }
+
+    // Alerts are created by Cloud Functions; admins can only mark them resolved.
+    match /alerts/{id} {
+      allow read: if isAdmin();
+      allow update: if isAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['resolved', 'resolvedAt', 'resolvedBy'])
+        && request.resource.data.resolvedBy == request.auth.uid;
+      allow create, delete: if false;
+    }
+
+    // Audit trail of admin actions and settings changes: Cloud Functions write, admins read.
+    match /audit_logs/{id} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /users/{uid} {
+      allow read: if (signedIn() && request.auth.uid == uid) || isAdmin();
+      // A user may create their own profile on first login, always as an employee.
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.role == 'employee'
+        && request.resource.data.orgId == orgId();
+      // A user may update status/heartbeat/consent fields, never role or org.
+      allow update: if signedIn() && request.auth.uid == uid
+        && !request.resource.data.diff(resource.data).affectedKeys()
+             .hasAny(['role', 'orgId', 'email', 'disabled']);
+      // Admins manage users through callable Cloud Functions.
+      allow delete: if false;
+    }
+
+    // settings/main = company settings. Everyone signed in reads, admins write.
+    // updatedBy must be the admin making the change, so the audit log names the right person.
+    match /settings/{id} {
+      allow read: if signedIn();
+      allow write: if isAdmin() && id == orgId() && request.resource.data.updatedBy == request.auth.uid;
+    }
+  }
+}
