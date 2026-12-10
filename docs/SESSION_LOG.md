@@ -263,4 +263,4 @@ session's prompt (Session 7 if the 2C login API has arrived, Session 1 if the
 storage decision has arrived, otherwise ask me). Do not push unless I ask.
 ```
 
-**Pushed** no
+**Pushed** yes (commit 7c1406e "Add timer window, idle sign-out and session audit (Session 5)")
