@@ -39,3 +39,25 @@ Template:
 - One-page storage brief for the product owner written as a Claude Doc: https://claude.ai/artifact/BfoGwjet9cBsifXmfREZtt
 
 **Pushed** yes (commit "Add product plan, working rules and session log (Session 0)")
+
+## Session 6: Always-on-top login window and watchdog (2026-12-10)
+**Done**
+- Sign-in guard (`loginGuard.ts`): while signed out or on the consent notice, the main window turns into a compact topmost sign-in window on the monitor with the mouse. Every other monitor gets a small topmost "you are signed out" reminder with "Sign in on this screen". The windows are raised again every 15 s without taking focus, and monitors that are plugged in, unplugged or resized are handled. Remind only: nothing is locked. `AMP_LOGIN_GUARD=off` turns it off for development.
+- Content protection on the sign-in, consent and reminder windows, so they show black in screenshots and screen sharing.
+- Accessibility: labelled fields, focus on the first empty field, errors read out (`role="alert"`), full keyboard use, visible focus rings, Windows high-contrast styles, and a consent notice that can be scrolled with the keyboard.
+- Watchdog (`watchdog.ts`): a per-user Scheduled Task that runs `--hidden --watchdog` every 5 min, with no admin rights and no battery condition. The app creates it after consent. Both installers delete it on uninstall. Checked on this PC from a non-admin shell, with a disabled test copy that was then deleted.
+- Tamper detection (`runState.ts`): a run file in app data records clean exits (Quit, update, Windows shutdown, installer). An unclean previous run is queued as an `app_killed` event for the user who was signed in. If the admin allows Quit and the user quits, the watchdog respects that.
+- `app_killed` added to shared types and Firestore rules (with a rules test). Cloud Function `onAppEventCreated` writes an alert to the existing `alerts` collection. The admin Alerts and Person pages label it "App closed unexpectedly". No new collections.
+- Q17 confirmed: yes, with consent and clean uninstall. The consent text now mentions the watchdog, and `CONSENT_VERSION` is 2.
+- Manual test checklist: `docs/manual-tests/session-6-login-window-watchdog.md` (multi-monitor, full-screen apps, capture, RDP, accessibility, watchdog).
+
+**Tests** npm test: pass (54 tests; 23 new) · typecheck: pass · rules: not run (the Firestore emulator needs Java 11+; this PC has Java 8)
+**Not done / moved**
+- The manual checklist has not been run on real hardware yet. Added to PLAN open items.
+- The S5 warning window will reuse the guard pattern and content protection. Noted in the S5 checklist.
+
+**Open items added or answered**
+- Answered: Q17.
+- Added: run the S6 manual tests; install Java 11+ for the rules tests; consent re-acceptance because of v2; port the `app_killed` alert to the server in S2; watchdog start-up cost (possible launcher in S11).
+
+**Pushed** yes (commit "Add on-top sign-in window and watchdog (Session 6)")

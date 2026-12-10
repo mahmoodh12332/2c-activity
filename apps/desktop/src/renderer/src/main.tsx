@@ -1,16 +1,28 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import { HashRouter } from 'react-router-dom';
-import App from './App';
-import { AuthProvider } from './auth';
 import './index.css';
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <HashRouter>
-      <AuthProvider>
-        <App />
-      </AuthProvider>
-    </HashRouter>
-  </React.StrictMode>,
-);
+const root = ReactDOM.createRoot(document.getElementById('root')!);
+
+// Reminder windows on other monitors load "#/reminder": a tiny page without Firebase.
+if (window.location.hash.startsWith('#/reminder')) {
+  void import('./Reminder').then(({ default: Reminder }) => {
+    root.render(
+      <React.StrictMode>
+        <Reminder />
+      </React.StrictMode>,
+    );
+  });
+} else {
+  void Promise.all([import('react-router-dom'), import('./App'), import('./auth')]).then(([{ HashRouter }, { default: App }, { AuthProvider }]) => {
+    root.render(
+      <React.StrictMode>
+        <HashRouter>
+          <AuthProvider>
+            <App />
+          </AuthProvider>
+        </HashRouter>
+      </React.StrictMode>,
+    );
+  });
+}

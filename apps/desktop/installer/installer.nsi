@@ -51,6 +51,11 @@ VIAddVersionKey "LegalCopyright" "Copyright (c) 2026"
 !insertmacro MUI_LANGUAGE "English"
 
 !macro CloseRunningApp
+  ; Leave a marker first, so the app does not report this as "closed unexpectedly"
+  ; (app_killed) the next time it starts.
+  CreateDirectory "$APPDATA\${APP_NAME}"
+  FileOpen $0 "$APPDATA\${APP_NAME}\closed-by-installer" w
+  FileClose $0
   ; Close a running copy so its files can be replaced.
   nsExec::Exec 'taskkill /F /IM "${APP_EXE}"'
   Pop $0
@@ -90,6 +95,10 @@ Function .onInstSuccess
 FunctionEnd
 
 Section "Uninstall"
+  ; Remove the per-user watchdog task first, so it cannot start the app again.
+  ReadEnvStr $1 USERNAME
+  nsExec::Exec 'schtasks /Delete /TN "${APP_NAME} Watchdog ($1)" /F'
+  Pop $0
   !insertmacro CloseRunningApp
   Delete "$DESKTOP\${APP_NAME}.lnk"
   RMDir /r "$SMPROGRAMS\${APP_NAME}"

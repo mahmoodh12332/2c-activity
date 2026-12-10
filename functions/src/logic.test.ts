@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isWithinWorkHours, minutesSinceStart, summaryKey, workDayKey, type WorkHours } from './logic';
+import { appKilledMessage, isWithinWorkHours, minutesSinceStart, summaryKey, workDayKey, type WorkHours } from './logic';
 
 const wh: WorkHours = { start: '09:00', end: '18:00', days: [1, 2, 3, 4, 5], timeZone: 'Asia/Karachi' };
 // Monday 7 Dec 2026. Karachi is UTC+5.
@@ -32,5 +32,14 @@ describe('work hours (Asia/Karachi)', () => {
   it('sanitises summary keys', () => {
     expect(summaryKey('mail.google.com')).toBe('mail_google_com');
     expect(summaryKey(undefined)).toBe('unknown');
+  });
+});
+
+describe('appKilledMessage', () => {
+  it('names the person, the local time and the desktop detail', () => {
+    const msg = appKilledMessage('Sara', 'Not running for about 6 min; restarted by the watchdog.', at(14, 5), 'Asia/Karachi');
+    expect(msg).toBe("Sara's app was closed unexpectedly around 14:05. Not running for about 6 min; restarted by the watchdog.");
+    expect(appKilledMessage('Sara', '', at(9, 0), 'Asia/Karachi')).toBe("Sara's app was closed unexpectedly around 09:00.");
+    expect(appKilledMessage('Sara', 'x'.repeat(500), at(9, 0), 'Asia/Karachi').length).toBeLessThan(370);
   });
 });

@@ -1,18 +1,38 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { sendPasswordResetEmail, signInWithEmailAndPassword } from 'firebase/auth';
 import { auth } from '@shared/firebase';
 
+/**
+ * Sign-in window. While it is shown, main keeps it on top of other windows and
+ * hides it from screen capture and screen sharing (content protection).
+ * Accessibility: labelled fields, first field focused, errors announced
+ * (role="alert"), full keyboard use, visible focus, Windows high-contrast themes.
+ */
 export default function Login() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const emailRef = useRef<HTMLInputElement>(null);
+  const passwordRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    document.title = 'Sign in - Activity Monitor Pro';
+    // When main brings the window forward, put the cursor in the first empty field.
+    const onFocus = () => {
+      if (document.activeElement && document.activeElement !== document.body) return;
+      (emailRef.current?.value ? passwordRef.current : emailRef.current)?.focus();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError(null);
+    setInfo(null);
     try {
       await signInWithEmailAndPassword(auth, email.trim(), password);
     } catch (err: unknown) {
@@ -26,6 +46,8 @@ export default function Login() {
               ? 'No connection. Check your internet and try again.'
               : 'Sign-in failed. Please try again.',
       );
+      setPassword('');
+      passwordRef.current?.focus();
     } finally {
       setBusy(false);
     }
@@ -33,7 +55,8 @@ export default function Login() {
 
   const reset = async () => {
     if (!email) {
-      setError('Enter your email first, then click "Forgot password".');
+      setError('Enter your email first, then choose "Forgot password".');
+      emailRef.current?.focus();
       return;
     }
     try {
@@ -45,30 +68,66 @@ export default function Login() {
     }
   };
 
+  const describedBy = error ? 'login-error' : undefined;
+
   return (
-    <div className="flex h-screen items-center justify-center bg-slate-100">
-      <form onSubmit={submit} className="card w-full max-w-sm space-y-4">
+    <main className="flex h-screen items-center justify-center bg-slate-100 p-4">
+      <form onSubmit={submit} className="card w-full max-w-sm space-y-4" aria-labelledby="login-title" aria-busy={busy}>
         <div>
-          <h1 className="text-xl font-semibold">Activity Monitor Pro</h1>
-          <p className="text-sm text-slate-500">Sign in with your company account.</p>
+          <h1 id="login-title" className="text-xl font-semibold">
+            Activity Monitor Pro
+          </h1>
+          <p className="text-sm text-slate-600">Sign in with your company account to start your work timer.</p>
         </div>
         <div>
-          <label className="label" htmlFor="email">Email</label>
-          <input id="email" className="input" type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required />
+          <label className="label" htmlFor="email">
+            Email
+          </label>
+          <input
+            id="email"
+            ref={emailRef}
+            className="input"
+            type="email"
+            autoComplete="username"
+            autoFocus
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            aria-invalid={!!error}
+            aria-describedby={describedBy}
+            required
+          />
         </div>
         <div>
-          <label className="label" htmlFor="password">Password</label>
-          <input id="password" className="input" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+          <label className="label" htmlFor="password">
+            Password
+          </label>
+          <input
+            id="password"
+            ref={passwordRef}
+            className="input"
+            type="password"
+            autoComplete="current-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            aria-invalid={!!error}
+            aria-describedby={describedBy}
+            required
+          />
         </div>
-        {error && <p className="text-sm text-rose-600">{error}</p>}
-        {info && <p className="text-sm text-emerald-700">{info}</p>}
-        <button className="btn-primary w-full" disabled={busy}>
+        {/* Always rendered so screen readers announce changes. */}
+        <p id="login-error" role="alert" className="text-sm text-rose-700 empty:hidden">
+          {error ?? ''}
+        </p>
+        <p role="status" className="text-sm text-emerald-800 empty:hidden">
+          {info ?? ''}
+        </p>
+        <button type="submit" className="btn-primary w-full" disabled={busy}>
           {busy ? 'Signing in…' : 'Sign in'}
         </button>
-        <button type="button" onClick={reset} className="w-full text-center text-sm text-brand-600 hover:underline">
+        <button type="button" onClick={() => void reset()} className="link-button w-full text-center text-sm">
           Forgot password
         </button>
       </form>
-    </div>
+    </main>
   );
 }

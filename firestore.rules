@@ -51,7 +51,7 @@ service cloud.firestore {
     // Point-in-time events from the desktop app: started, quit, paused, signed out...
     match /app_events/{id} {
       allow create: if validNewLog() && request.resource.data.type in
-        ['app_started', 'app_quit', 'signed_in', 'signed_out', 'tracking_paused', 'tracking_resumed', 'consent_accepted'];
+        ['app_started', 'app_quit', 'signed_in', 'signed_out', 'tracking_paused', 'tracking_resumed', 'consent_accepted', 'app_killed'];
       allow read: if ownsExisting() || isAdmin();
       allow update, delete: if false;
     }

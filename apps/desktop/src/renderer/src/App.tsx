@@ -51,6 +51,13 @@ export default function App() {
     });
   }, [uid]);
 
+  // Tell main what is on screen: while signed out (or on the consent notice) the
+  // sign-in window stays on top of every monitor.
+  const gate = user === undefined || (user && !profile) ? 'loading' : !user ? 'signed_out' : !consented ? 'consent' : 'signed_in';
+  useEffect(() => {
+    window.api.setGate(gate);
+  }, [gate]);
+
   useSync(uid, settings.syncIntervalSec);
   useHeartbeat(uid, status, appVersion);
 

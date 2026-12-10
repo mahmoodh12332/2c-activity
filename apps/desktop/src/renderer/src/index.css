@@ -21,4 +21,39 @@
   .label {
     @apply mb-1 block text-sm font-medium text-slate-700;
   }
+  .link-button {
+    @apply rounded text-brand-700 underline-offset-2 hover:underline;
+  }
+}
+
+/* Keyboard users always see where focus is. */
+.btn:focus-visible,
+.link-button:focus-visible,
+input[type='checkbox']:focus-visible {
+  outline: 2px solid #1d4ed8;
+  outline-offset: 2px;
+}
+
+/* Windows high-contrast themes: colours come from the theme; keep borders and focus visible. */
+@media (forced-colors: active) {
+  .card,
+  .btn,
+  .input {
+    border: 1px solid CanvasText;
+  }
+  .btn:disabled {
+    color: GrayText;
+    border-color: GrayText;
+  }
+  .input:focus,
+  .btn:focus-visible,
+  .link-button:focus-visible,
+  input[type='checkbox']:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+  .link-button {
+    color: LinkText;
+    text-decoration: underline;
+  }
 }

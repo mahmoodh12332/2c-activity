@@ -23,6 +23,7 @@ const EVENT_LABELS: Record<string, string> = {
   tracking_paused: 'Paused',
   tracking_resumed: 'Resumed',
   consent_accepted: 'Consent accepted',
+  app_killed: 'App closed unexpectedly',
 };
 
 interface Segment {
@@ -427,7 +428,7 @@ export class PersonPage {
       color: TYPE_COLORS[r.type ?? 'app'],
       title: `${r.label} · ${hm(r.startedAt.toMillis())}–${hm(r.endedAt.toMillis())}`,
     });
-    const eventColor = (t?: string) => (t === 'app_quit' || t === 'signed_out' ? '#e11d48' : t === 'tracking_paused' ? '#94a3b8' : '#10b981');
+    const eventColor = (t?: string) => (t === 'app_quit' || t === 'signed_out' || t === 'app_killed' ? '#e11d48' : t === 'tracking_paused' ? '#94a3b8' : '#10b981');
     const events = this.dayEvents
       .rows()
       .filter((e) => e.startedAt.toMillis() >= start && e.startedAt.toMillis() <= end)

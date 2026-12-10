@@ -23,6 +23,8 @@ export interface DesktopApi {
   getUpdate(): Promise<UpdateState>;
   onUpdateState(cb: (s: UpdateState) => void): () => void;
   installUpdate(): Promise<void>;
+  setGate(state: 'loading' | 'signed_out' | 'consent' | 'signed_in'): void;
+  signInHere(): Promise<void>;
   onFlush(cb: (reason: 'quit' | 'update') => Promise<void>): () => void;
 }
 

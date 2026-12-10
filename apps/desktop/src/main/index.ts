@@ -1,5 +1,6 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, screen, shell, Tray } from 'electron';
 import { join } from 'path';
+import { hostname, userInfo } from 'os';
 import { formatDuration, mergeSettings, type AppEventType, type LiveStatus, type OrgSettings } from '@shared';
 import { LocalQueue } from './queue';
 import { SessionManager } from './sessionManager';
@@ -9,28 +10,42 @@ import { IdleMonitor } from './trackers/idleMonitor';
 import { startBridge } from './bridge';
 import { setupAutoUpdate, type UpdateState } from './updater';
 import { logDir, setupFileLogging } from './logger';
+import { LoginGuard, REMINDER_SIZE, type GuardDisplay } from './loginGuard';
+import { RunState, killedDetail, launchSource } from './runState';
+import { ensureWatchdog } from './watchdog';
 
 const isDev = !app.isPackaged;
 const startHidden = process.argv.includes('--hidden');
+/** Set AMP_LOGIN_GUARD=off to stop the topmost sign-in window while developing. */
+const guardEnabled = process.env.AMP_LOGIN_GUARD !== 'off';
+
+/** What the renderer is showing: decides whether the sign-in window must stay on top. */
+type GateState = 'loading' | 'signed_out' | 'consent' | 'signed_in';
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let quitting = false;
 let updateState: UpdateState = { status: 'idle' };
 let installUpdate: (() => void) | null = null;
+let guard: LoginGuard | null = null;
+let watchdogEnsured = false;
 
 const queue = new LocalQueue();
 const sessions = new SessionManager(queue);
 const windowTracker = new WindowTracker(sessions);
 const callDetector = new CallDetector(sessions);
 const idleMonitor = new IdleMonitor(sessions);
+const runState = new RunState(app.getPath('userData'));
 
 /* ------------------------------ single instance ------------------------------ */
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => showWindow());
+  // The watchdog task starts a second copy every few minutes; it just exits, silently.
+  app.on('second-instance', (_e, argv) => {
+    if (!argv.includes('--watchdog')) showWindow();
+  });
   app.whenReady().then(boot);
 }
 
@@ -40,11 +55,29 @@ function resource(file: string): string {
 
 function boot(): void {
   setupFileLogging();
+  const source = launchSource(process.argv);
+  const previous = runState.readPrevious();
+  // The employee chose Quit last time (allowed by the admin): the watchdog must not undo it.
+  // The app starts again at the next Windows logon or when opened by hand.
+  if (source === 'watchdog' && previous.userQuit) {
+    console.info('[watchdog] app was quit by the user; not starting');
+    app.quit();
+    return;
+  }
   app.setAppUserModelId('com.activitymonitorpro.desktop');
   queue.load();
+  runState.begin(source);
+  if (previous.unclean) {
+    const { uid, lastAliveAt } = previous.unclean;
+    const detail = killedDetail(lastAliveAt, Date.now(), source);
+    console.warn(`[watchdog] previous run ended unexpectedly (last alive ${new Date(lastAliveAt).toISOString()}, user ${uid ?? 'none'})`);
+    // Reported as a tamper event for the user who was signed in; the admin gets an alert.
+    if (uid) sessions.recordPastEvent(uid, 'app_killed', detail, lastAliveAt);
+  }
   registerIpc();
   startBridge(sessions, callDetector);
   createWindow();
+  createGuard();
   createTray();
   if (!isDev) {
     installUpdate = setupAutoUpdate((state) => {
@@ -102,8 +135,11 @@ function createWindow(): void {
   });
 
   mainWindow.once('ready-to-show', () => {
-    if (!startHidden) mainWindow?.show();
+    if (!startHidden && !guard?.active) mainWindow?.show();
   });
+
+  // Windows is logging off, restarting or shutting down: not tampering.
+  mainWindow.on('session-end', () => runState.markClean('os_shutdown'));
 
   // Closing the window hides it to the tray; tracking keeps running.
   mainWindow.on('close', (e) => {
@@ -127,9 +163,100 @@ function createWindow(): void {
 
 function showWindow(): void {
   if (!mainWindow) return;
+  if (guard?.active) {
+    guard.focusLoginOn();
+    return;
+  }
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
+}
+
+/* ------------------------------ sign-in guard ------------------------------ */
+
+function displays(): GuardDisplay[] {
+  return screen.getAllDisplays().map((d) => ({ id: d.id, workArea: d.workArea }));
+}
+
+/** Small topmost "you are signed out" window for a monitor without the sign-in window. */
+function createReminderWindow(d: GuardDisplay): BrowserWindow {
+  const w = new BrowserWindow({
+    ...REMINDER_SIZE,
+    x: d.workArea.x,
+    y: d.workArea.y,
+    show: false,
+    frame: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    closable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    title: 'Signed out - Activity Monitor Pro',
+    icon: resource('icon.png'),
+    backgroundColor: '#ffffff',
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  w.setMenu(null);
+  if (isDev && process.env.ELECTRON_RENDERER_URL) {
+    void w.loadURL(`${process.env.ELECTRON_RENDERER_URL}#/reminder`);
+  } else {
+    void w.loadFile(join(__dirname, '../renderer/index.html'), { hash: '/reminder' });
+  }
+  return w;
+}
+
+function createGuard(): void {
+  if (!guardEnabled || !mainWindow) return;
+  guard = new LoginGuard({
+    main: mainWindow,
+    getDisplays: displays,
+    primaryDisplayId: () => screen.getPrimaryDisplay().id,
+    cursorDisplayId: () => screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id,
+    createReminder: createReminderWindow,
+    setInterval: (fn, ms) => setInterval(fn, ms),
+    clearInterval: (h) => clearInterval(h as NodeJS.Timeout),
+  });
+  const changed = () => guard?.onDisplaysChanged();
+  screen.on('display-added', changed);
+  screen.on('display-removed', changed);
+  screen.on('display-metrics-changed', changed);
+}
+
+function applyGate(state: GateState): void {
+  if (!guard || state === 'loading') return;
+  if (state === 'signed_out' || state === 'consent') {
+    if (!guard.active) console.info(`[guard] sign-in window on top (${state})`);
+    guard.activate();
+  } else {
+    if (guard.active) console.info('[guard] signed in; normal window');
+    guard.deactivate();
+  }
+}
+
+/** Create or refresh the watchdog task (installed app on Windows, after consent). */
+function ensureWatchdogTask(): void {
+  if (isDev || process.platform !== 'win32' || watchdogEnsured) return;
+  watchdogEnsured = true;
+  const user = userInfo().username;
+  ensureWatchdog({
+    exePath: process.execPath,
+    windowsUser: user,
+    userId: `${process.env.USERDOMAIN || hostname()}\\${user}`,
+    tempDir: app.getPath('temp'),
+  })
+    .then(() => console.info('[watchdog] scheduled task is in place'))
+    .catch((err) => {
+      watchdogEnsured = false; // try again at the next sign-in
+      console.warn('[watchdog] could not create the scheduled task', err);
+    });
 }
 
 /* ------------------------------ tray ------------------------------ */
@@ -165,7 +292,7 @@ function updateTray(status: LiveStatus): void {
     Menu.buildFromTemplate([
       { label: stateLabel, enabled: false },
       { type: 'separator' },
-      { label: 'Open dashboard', click: () => showWindow() },
+      { label: running ? 'Open dashboard' : 'Sign in', click: () => showWindow() },
       paused
         ? { label: 'Resume tracking', click: () => sessions.resume() }
         : {
@@ -195,6 +322,8 @@ function registerIpc(): void {
     const merged = mergeSettings(settings);
     applyLaunchPolicy(merged);
     sessions.start(uid, merged);
+    runState.setUid(uid);
+    ensureWatchdogTask();
     windowTracker.start();
     callDetector.start();
     idleMonitor.start();
@@ -206,6 +335,7 @@ function registerIpc(): void {
     callDetector.stop();
     idleMonitor.stop();
     sessions.stop(reason);
+    runState.setUid(null);
     queue.releaseAll();
     return sessions.getStatus();
   });
@@ -215,6 +345,13 @@ function registerIpc(): void {
     applyLaunchPolicy(merged);
     sessions.updateSettings(merged);
     updateTray(sessions.getStatus());
+  });
+
+  ipcMain.on('gate:state', (_e, state: GateState) => applyGate(state));
+  // "Sign in on this screen" in a reminder window.
+  ipcMain.handle('gate:signInHere', (e) => {
+    const w = BrowserWindow.fromWebContents(e.sender);
+    if (w) guard?.moveLoginToReminder(w);
   });
 
   ipcMain.handle('event:record', (_e, type: AppEventType, detail: string) => sessions.recordEvent(type, detail));
@@ -283,6 +420,8 @@ async function quit(): Promise<void> {
     if (response !== 1) return;
   }
   quitting = true;
+  runState.markClean('user_quit');
+  guard?.deactivate();
   // Close open sessions (and record the quit) so the last minutes are not lost.
   windowTracker.stop();
   callDetector.stop();
@@ -296,6 +435,8 @@ async function quit(): Promise<void> {
 async function restartToUpdate(): Promise<void> {
   if (!installUpdate) return;
   quitting = true;
+  runState.markClean('update');
+  guard?.deactivate();
   sessions.stop();
   await flushRenderer('update');
   await queue.saveNow().catch(() => undefined);
@@ -305,6 +446,10 @@ async function restartToUpdate(): Promise<void> {
 app.on('before-quit', () => {
   quitting = true;
 });
+
+// Any other orderly exit is clean too (no-op if a reason was already recorded,
+// or in a second copy that never started recording).
+app.on('will-quit', () => runState.markClean('app_exit'));
 
 app.on('window-all-closed', () => {
   // Stay in the tray.

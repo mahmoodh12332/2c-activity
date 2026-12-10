@@ -74,7 +74,8 @@
       "shortcutName": "Activity Monitor Pro",
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
-      "runAfterFinish": true
+      "runAfterFinish": true,
+      "include": "build/installer.nsh"
     },
     "npmRebuild": false,
     "electronVersion": "33.4.11",

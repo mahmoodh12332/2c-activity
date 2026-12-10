@@ -14,8 +14,10 @@ export type AppEventType =
   | 'signed_out'
   | 'tracking_paused'
   | 'tracking_resumed'
-  | 'consent_accepted';
-export type AlertType = 'went_offline' | 'not_started';
+  | 'consent_accepted'
+  /** The previous run ended without a clean exit (killed in Task Manager, crashed, or power lost). */
+  | 'app_killed';
+export type AlertType = 'went_offline' | 'not_started' | 'app_killed';
 
 /** users/{uid} */
 export interface UserProfile {

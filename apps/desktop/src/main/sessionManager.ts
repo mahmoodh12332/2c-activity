@@ -295,6 +295,18 @@ export class SessionManager extends EventEmitter {
     this.emit('queued', this.queue.size);
   }
 
+  /**
+   * Queue an event for a user who may not be signed in now, dated `at` (ms).
+   * Used at start-up to report that the previous run was killed.
+   */
+  recordPastEvent(uid: string, type: AppEventType, detail: string, at: number): void {
+    const now = Date.now();
+    const when = Math.min(at, now);
+    const data: AppEventRecord = { day: localDay(when), startedAt: when, endedAt: when, durationSec: 0, tz: currentTimeZone(), type, detail };
+    this.queue.push([{ id: randomUUID(), collection: 'app_events', uid, queuedAt: now, data }]);
+    this.emit('queued', this.queue.size);
+  }
+
   /* ------------------------------ status ------------------------------ */
 
   getStatus(): LiveStatus {

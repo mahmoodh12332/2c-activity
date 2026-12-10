@@ -50,13 +50,13 @@ type Filter = 'open' | 'resolved' | 'all';
               <div class="flex min-w-0 gap-3">
                 <span
                   class="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold"
-                  [class]="a.type === 'went_offline' ? 'mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold bg-rose-100 text-rose-700' : 'mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold bg-amber-100 text-amber-800'"
-                  >{{ a.type === 'went_offline' ? '!' : '?' }}</span
+                  [class]="a.type === 'not_started' ? 'mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold bg-amber-100 text-amber-800' : 'mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold bg-rose-100 text-rose-700'"
+                  >{{ a.type === 'not_started' ? '?' : '!' }}</span
                 >
                 <div class="min-w-0">
                   <p class="font-medium">{{ a.message }}</p>
                   <p class="text-xs text-slate-500">
-                    {{ a.type === 'went_offline' ? 'Went offline' : 'Not started' }} ·
+                    {{ typeLabel(a.type) }} ·
                     {{ a.createdAt ? when(a.createdAt.toMillis()) : 'just now' }}
                     @if (a.resolved) {
                       · resolved by {{ name(a.resolvedBy) }}
@@ -105,6 +105,10 @@ export class AlertsPage {
   name(uid?: string | null): string {
     if (!uid) return 'someone';
     return this.names().get(uid) ?? uid.slice(0, 8);
+  }
+
+  typeLabel(type: string): string {
+    return type === 'went_offline' ? 'Went offline' : type === 'app_killed' ? 'App closed unexpectedly' : 'Not started';
   }
 
   when(ms: number): string {

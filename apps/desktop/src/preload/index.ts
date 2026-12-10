@@ -42,6 +42,11 @@ const api = {
   },
   installUpdate: (): Promise<void> => ipcRenderer.invoke('update:install'),
 
+  /** Tell main what is on screen; while signed out or on consent the sign-in window stays on top. */
+  setGate: (state: 'loading' | 'signed_out' | 'consent' | 'signed_in'): void => ipcRenderer.send('gate:state', state),
+  /** From a reminder window: bring the sign-in window to this monitor. */
+  signInHere: (): Promise<void> => ipcRenderer.invoke('gate:signInHere'),
+
   /** Main asks the renderer to upload queued records and mark the user offline before quitting. */
   onFlush: (cb: (reason: 'quit' | 'update') => Promise<void>): (() => void) => {
     const listener = (_e: unknown, reason: 'quit' | 'update') => {

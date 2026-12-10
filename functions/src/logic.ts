@@ -52,3 +52,10 @@ export function isWithinWorkHours(ms: number, wh: WorkHours): boolean {
 export function minutesSinceStart(ms: number, wh: WorkHours): number {
   return zonedParts(ms, wh.timeZone).minutes - toMinutes(wh.start);
 }
+
+/** Alert text when the desktop app reports that its previous run was killed (tamper). */
+export function appKilledMessage(who: string, detail: unknown, at: number, timeZone: string): string {
+  const time = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(at));
+  const extra = typeof detail === 'string' && detail.trim() ? ` ${detail.trim().slice(0, 300)}` : '';
+  return `${who}'s app was closed unexpectedly around ${time}.${extra}`;
+}

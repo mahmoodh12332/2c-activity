@@ -183,6 +183,17 @@ describe('SessionManager', () => {
     expect(of(items, 'app_events').map((e) => e.type)).toEqual(['app_started', 'app_quit']);
   });
 
+  it('queues an app_killed event for the previous user, dated when the app was last alive', () => {
+    const lastAlive = new Date(2026, 11, 6, 23, 50, 0).getTime(); // yesterday
+    sm.recordPastEvent('u9', 'app_killed', 'killed', lastAlive);
+    const item = items.find((i) => i.collection === 'app_events')!;
+    expect(item.uid).toBe('u9');
+    expect(item.data).toMatchObject({ type: 'app_killed', startedAt: lastAlive, endedAt: lastAlive, durationSec: 0, day: '2026-12-06' });
+    // Never dated in the future.
+    sm.recordPastEvent('u9', 'app_killed', 'x', Date.now() + 60_000);
+    expect(items.at(-1)!.data.startedAt).toBe(Date.now());
+  });
+
   it('splits a session at local midnight', () => {
     vi.setSystemTime(new Date(2026, 11, 7, 23, 58, 0));
     sm.start('u1', DEFAULT_SETTINGS);

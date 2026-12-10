@@ -106,12 +106,12 @@ Status: Done = in v0.2.0 (moves to the new server in S1–S3) · Partial · New.
 ### Session requirement 2: login window stays on top after logout
 | Sub-feature | Priority | Status | S# |
 | --- | --- | --- | --- |
-| Always-on-top login window, re-asserted on a timer | Must | New | S6 |
-| Cover every monitor, hot-plugged monitors too | Must | New | S6 |
+| Always-on-top login window, re-asserted on a timer | Must | Done (S6) | S6 |
+| Cover every monitor, hot-plugged monitors too | Must | Done (S6): login window + reminder per monitor | S6 |
 | True workstation block | Could | Won't build (remind only) | — |
-| Watchdog restarts the app if killed + tamper log | Should | Partial | S6 |
-| Accessibility | Must | New | S6 |
-| Password field protection (hidden from capture/sharing) | Must | New | S6 |
+| Watchdog restarts the app if killed + tamper log | Should | Done (S6) | S6 |
+| Accessibility | Must | Done (S6): login, consent, reminders | S6 |
+| Password field protection (hidden from capture/sharing) | Must | Done (S6) | S6 |
 
 ### Parity checklist
 | Feature | Priority | Status | S# |
@@ -156,7 +156,7 @@ Status: Done = in v0.2.0 (moves to the new server in S1–S3) · Partial · New.
 
 ## 6. Sessions
 
-> **Status 10 Dec 2026: the local-storage decision (section 3) is pending with the product owner.** Sessions 1–3 wait for it, and so do Sessions 7–9, which would otherwise be built twice. Interim order: **Session 6 → Session 4 → Session 5**. These are desktop-first: keep backend changes to `packages/shared` types and the desktop queue records, using today's Firebase only where needed, so they carry over to whichever backend is chosen.
+> **Status 10 Dec 2026: the local-storage decision (section 3) is pending with the product owner.** Sessions 1–3 wait for it, and so do Sessions 7–9, which would otherwise be built twice. Interim order: **Session 6 (done) → Session 4 → Session 5**. These are desktop-first: keep backend changes to `packages/shared` types and the desktop queue records, using today's Firebase only where needed, so they carry over to whichever backend is chosen.
 
 Each session ends with tests and typecheck passing, a summary in `docs/SESSION_LOG.md`, and the next session's prompt. Pushing happens only on request (`CLAUDE.md`).
 
@@ -193,17 +193,17 @@ Each session ends with tests and typecheck passing, a summary in `docs/SESSION_L
 
 ### Session 5: Timer, breaks, automatic logoff and session audit
 - [ ] Desktop main window: visible timer (starts on login), **Pause** with reason / **Resume**, **Stop / Sign Out** (EOD hook added in S8). Old dashboard and Settings page removed (self-service view returns in S10)
-- [ ] Idle engine with warning window, Still here, logoff, idle time discarded; immediate logoff on lock/sleep/lid/user switch; mic exemption with cap
+- [ ] Idle engine with warning window, Still here, logoff, idle time discarded; immediate logoff on lock/sleep/lid/user switch; mic exemption with cap. Warning window: topmost on every monitor with content protection, built like the S6 reminder windows (`LoginGuard` pattern); logoff hands over to the S6 sign-in guard
 - [ ] Flush before every logoff (works offline)
 - [ ] Session events with device; admin "Sessions" tab; employee sees their own
 - [ ] Admin: new settings, remote end session, devices per user, inactivity alert
 - [ ] Idle engine tests with a fake clock
 
-### Session 6: Always-on-top login window and watchdog
-- [ ] Topmost login window on every monitor, re-asserted, hot-plug handled, remind only
-- [ ] Content protection on login and warning windows; accessibility (focus, screen readers, high contrast, keyboard)
-- [ ] Per-user Scheduled Task watchdog from the installer; `app_killed` tamper event and alert; clean uninstall
-- [ ] Manual test checklist (multi-monitor, full-screen apps, RDP)
+### Session 6: Always-on-top login window and watchdog ✅
+- [x] Topmost login window on every monitor, re-asserted, hot-plug handled, remind only (`apps/desktop/src/main/loginGuard.ts`)
+- [x] Content protection on the login, consent and reminder windows; accessibility (focus, screen readers, high contrast, keyboard). The S5 warning window must reuse it (see S5)
+- [x] Per-user Scheduled Task watchdog (`watchdog.ts`), created by the installed app after consent (Q17) instead of by the installer, so it has the right exe path; both installers delete it on uninstall. `app_killed` tamper event (`runState.ts`) and alert; clean uninstall
+- [x] Manual test checklist written: [docs/manual-tests/session-6-login-window-watchdog.md](manual-tests/session-6-login-window-watchdog.md) (not yet run on hardware, see open items)
 
 ### Session 7: 2C Health authentication
 Blocked on Imran: login API, response format, user id and role fields, test accounts.
@@ -259,11 +259,17 @@ Blocked on Imran: data endpoints, service token, sample responses.
 | Q13 | Warning length and microphone exemption cap | 60 s; 120 min | S5 |
 | Q15 | One company or several clinics (orgs)? | One org; schema keeps `org_id` | S1 |
 | Q16 | Manual time needs admin approval? | Yes | S8 |
-| Q17 | Watchdog Scheduled Task acceptable on personal PCs? | Yes, with consent and clean uninstall | S6 |
 | Q18 | After 2C login: "Add user" = activate a 2C account; "Reset password" removed (done in 2C Health). OK? | Yes | S7 |
 | Q19 | Full URLs or domain only by default? (titles stay on) | Full URLs, as today | S4 |
 
-Answered on 10 Dec 2026: Q0 (local storage → self-hosted PostgreSQL), Q1 (timer starts on login), Q2 (Stop = EOD then sign out), Q4 (active seconds per minute), Q14 (titles recorded).
+Answered on 10 Dec 2026: Q0 (local storage → self-hosted PostgreSQL), Q1 (timer starts on login), Q2 (Stop = EOD then sign out), Q4 (active seconds per minute), Q14 (titles recorded), Q17 (watchdog task on personal PCs: yes, with consent and clean uninstall; consent text updated, `CONSENT_VERSION` 2).
+
+### Follow-ups from finished sessions
+- **S6 manual tests:** run [the checklist](manual-tests/session-6-login-window-watchdog.md) on an installed build: multi-monitor, full-screen apps, RDP, Narrator/NVDA, high contrast, non-admin account. Record results in the file.
+- **Rules tests need Java 11+:** `npm run test:rules` could not run in S6 (the dev PC has Java 8, and `firebase` is not installed globally; `npx firebase-tools` needs Java 11+). The S6 rules change (`app_killed` allowed in `app_events`) has a new test case that has not been run yet.
+- **Consent re-acceptance:** `CONSENT_VERSION` went from 1 to 2 in S6 (watchdog sentence), so every employee sees the consent notice once more. S11 bumps it again for the final text.
+- **Backend carry-over:** the `app_killed` alert is a Firestore trigger (`onAppEventCreated`) for now; port it to the server ingest path in S2 (alert on `app_events` rows of type `app_killed`).
+- **Watchdog startup cost:** every 5 minutes the task starts a second copy that exits at once (single-instance lock). If that is noticeable on slow PCs, consider a tiny launcher exe in S11.
 
 ### Dependencies (people)
 - **Imran:** 2C Health login API, data endpoints, service token, sample responses, test accounts (blocks S7, S9)

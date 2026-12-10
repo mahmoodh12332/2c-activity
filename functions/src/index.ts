@@ -5,7 +5,7 @@ import { setGlobalOptions, logger } from 'firebase-functions/v2';
 import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https';
 import { onDocumentCreated, onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
-import { isWithinWorkHours, minutesSinceStart, summaryKey, workDayKey, type WorkHours } from './logic';
+import { appKilledMessage, isWithinWorkHours, minutesSinceStart, summaryKey, workDayKey, type WorkHours } from './logic';
 
 initializeApp();
 const db = getFirestore();
@@ -181,6 +181,36 @@ export const onBrowserLogCreated = onDocumentCreated('browser_logs/{id}', async 
     day: d.day,
     domains: { [summaryKey(d.domain)]: FieldValue.increment(Number(d.durationSec) || 0) },
   });
+});
+
+/* ------------------------------------------------------------------ */
+/* Trigger: tamper alert when the desktop app was killed               */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The desktop app writes an `app_killed` event when it finds that its previous run
+ * ended without a clean exit (ended in Task Manager, crashed, or power lost).
+ * Admins get one alert per event, at any time of day.
+ */
+export const onAppEventCreated = onDocumentCreated('app_events/{id}', async (event) => {
+  const d = event.data?.data();
+  if (!d || d.type !== 'app_killed' || !d.userId) return;
+  const settings = await loadSettings();
+  const user = (await db.collection('users').doc(String(d.userId)).get()).data();
+  const at = (d.startedAt as Timestamp | undefined)?.toMillis() ?? Date.now();
+  await db
+    .collection('alerts')
+    .doc(`app_killed_${event.params.id}`)
+    .create({
+      type: 'app_killed',
+      userId: d.userId,
+      orgId: d.orgId ?? ORG_ID,
+      day: workDayKey(at, settings.workHours.timeZone),
+      message: appKilledMessage(String(user?.displayName ?? user?.email ?? 'A user'), d.detail, at, settings.workHours.timeZone),
+      createdAt: FieldValue.serverTimestamp(),
+      resolved: false,
+    })
+    .catch(() => undefined); // retried delivery: alert already exists
 });
 
 /** Audit every change to company settings (written by admins from the panel). */

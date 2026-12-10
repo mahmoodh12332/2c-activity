@@ -45,6 +45,7 @@ describe('log collections', () => {
     await assertSucceeds(setDoc(doc(employee(), 'activities/new'), log('emp1', { type: 'app', label: 'Code' })));
     await assertSucceeds(setDoc(doc(employee(), 'application_logs/new'), log('emp1', { appName: 'Code' })));
     await assertSucceeds(setDoc(doc(employee(), 'app_events/new'), log('emp1', { type: 'app_quit', durationSec: 0, detail: 'x' })));
+    await assertSucceeds(setDoc(doc(employee(), 'app_events/killed'), log('emp1', { type: 'app_killed', durationSec: 0, detail: 'x' })));
   });
 
   it("refuses records written for someone else, or with a bad shape", async () => {
