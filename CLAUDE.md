@@ -10,7 +10,7 @@ The roadmap lives in [docs/PLAN.md](docs/PLAN.md). Finished sessions are recorde
 2. **During the session:** stay inside the session's scope. If new work comes up, add it to `docs/PLAN.md` under "Open items" or a later session; don't do it now.
 3. **End of every session**
    - Run `npm test` and `npm run typecheck` (and `npm run test:rules` if `firestore.rules` changed). Report failures as they are.
-   - Write the session summary, show it to the user, and append it to `docs/SESSION_LOG.md` (use the template there).
+   - Write the session summary, show it to the user, and append it to `docs/SESSION_LOG.md` (use the template there). The log entry is the full summary as shown to the user (what was built, results, differences from the plan, still open, next session prompt), not a shorter version.
    - Tick finished items in `docs/PLAN.md` and update the open items.
    - Show the user the ready-to-paste prompt for the next session, in a code block.
 4. **Git push happens only when the user asks.** Never commit or push on your own.
