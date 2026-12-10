@@ -24,9 +24,9 @@ The roadmap lives in [docs/PLAN.md](docs/PLAN.md). Finished sessions are recorde
 ## Project facts
 
 - Monorepo: `apps/desktop` (Electron + React), `apps/admin-web` (Angular 18), `functions` (Firebase Cloud Functions v2), `packages/shared` (types, constants), `extension` (Chrome/Edge MV3).
-- Target backend (decided 10 Dec 2026): self-hosted **PostgreSQL + Node.js/Fastify API** in `apps/server` (Drizzle migrations, pg-boss jobs, SSE live updates, JWT auth, Caddy, Docker Compose). Firebase (`desktop-activity`) is the v0.2.0 prototype backend and is removed in Session 3.
-- Log tables are append-only from clients; ingestion is idempotent (client-generated ids).
-- The existing admin panel features must keep working unchanged (parity checklist in `docs/PLAN.md` section 2).
-- Secrets (2C Health API tokens, JWT keys, AI keys) go in the server's environment file, never in the repo.
+- **Local-only desktop app (decided 10 Dec 2026, Session T):** records stay in an encrypted store on each PC; no central database. The employee signs in with 2C Health credentials (the desktop calls 2C directly), and at Stop / Sign out gets an EOD report filled in by the system, which they can edit freely and save to a local drive; the app keeps the day's record and every saved EOD version. Settings come from a file shipped with the installer. Firebase (`desktop-activity`), the Cloud Functions and `apps/admin-web` are removed in Session L.
+- Parked until central storage is approved: the self-hosted PostgreSQL + Fastify server (`docs/PLAN.md` section 3) and the admin panel parity checklist (section 2). Don't build for them unless a session asks.
+- Local records are append-only; the EOD report is the only thing the employee edits, and each saved version is kept.
+- Secrets (2C Health API tokens, AI keys) never go in the repo or in the desktop app.
 - 2C Health is a healthcare product: treat window titles, URLs and 2C call logs as possibly containing patient data (PHI).
-- Fixed product decisions: Windows only; no screenshots or screen capture, ever; key counts only, never key content; window titles and URLs are recorded (admin per-app exclusion); timer starts on login; Stop = EOD form then sign out; auto-logoff ends the tracker session only (it never locks the PC).
+- Fixed product decisions: Windows only; no screenshots or screen capture, ever; key counts only, never key content; window titles and URLs are recorded (per-app exclusion in the settings file); timer starts on login; Stop = EOD form then sign out; auto-logoff ends the tracker session only (it never locks the PC).

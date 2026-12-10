@@ -264,3 +264,76 @@ storage decision has arrived, otherwise ask me). Do not push unless I ask.
 ```
 
 **Pushed** yes (commit 7c1406e "Add timer window, idle sign-out and session audit (Session 5)")
+
+## Session T: Hardware tests and deployment (2026-12-10)
+
+**Before starting:** `main` was in sync with `origin/main`. One uncommitted line was waiting in `docs/SESSION_LOG.md` (Session 5 marked as pushed). The user asked to push it first: commit 089955f "Record Session 5 push in session log". The user chose winget (Temurin JDK 21) and `npm install -g firebase-tools` for the toolchain.
+
+### What was built
+- **Toolchain:** Temurin JDK 21.0.13 (winget, per-machine; needed a UAC approval) and firebase-tools 15.39.0 (global npm). Java 8 is still installed; `npm run test:rules` needs `JAVA_HOME` / PATH pointing at JDK 21 in a new terminal.
+- **Rules tests run for the first time since Session 6:** 11/11 pass, including the S4, S5 and S6 cases. The rules needed no change. The `test:rules` script was fixed: Node 22+ treats `node --test tests/rules/` as a file, so it now uses `tests/rules/*.test.mjs` (`package.json`, comment in the test file).
+- **Deployed to `desktop-activity`:** the S5 Firestore rules and indexes (`npm run deploy:rules`, confirmed by the user). S5 sign-out events are now accepted. The new `app_events (userId, day)` index builds in the background.
+- **Cloud Functions not deployed:** `npm run deploy:functions` stopped because `desktop-activity` is on the Spark plan (Functions need Blaze). The CLI also showed the Functions APIs had never been enabled, so **no Cloud Functions were ever deployed there**. On the live project, user management, summaries, alerts, audit log, offline marking, cleanup and the S5 remote actions have never worked. The user chose not to upgrade.
+- **Direction change: local-only desktop app.** The user described the target use. The employee signs in with 2C credentials on a remote PC and works until sign-out. Before signing out, they get an EOD report filled in by the system, which they can edit freely (add or remove anything) and save to a local drive. The app keeps its own record of the day and every saved EOD version. PHI in the EOD is accepted (internal use). Changes:
+  - `docs/PLAN.md`: new direction note and decisions (data on each PC, EOD, admin portal parked, settings file, 2C login from the desktop).
+  - Sections 2 and 3 parked; a proposed on-PC store added to section 3.
+  - New **Session L (local-only mode)**; S7, S8, S10 and S11 rewritten for local-only; S1–S3 and S9 parked.
+  - Questions Q20–Q24 added; risks updated (PHI in EOD files, EOD as the employee's document, data lost with the PC).
+  - `CLAUDE.md` project facts updated.
+- **On-PC storage proposal (for Session L):**
+  - An embedded encrypted SQLite file per Windows user: SQLCipher via `better-sqlite3-multiple-ciphers`, with the key protected by DPAPI through `safeStorage`. No database server, nothing to install.
+  - Tables mirror today's collections, plus `eod_reports` versions and `local_users`.
+  - Append-only, with a retention cleanup; the current `queue.json` is imported once.
+  - Settings come from `C:\ProgramData\Activity Monitor Pro\settings.json`.
+- **Installer built:** `apps/desktop/release/ActivityMonitorPro-Setup-0.2.0.exe` (unsigned).
+
+### Results
+- `npm test`: pass (118 tests, no new ones).
+- `npm run typecheck`: pass (desktop, admin web, functions).
+- `npm run test:rules`: pass (11/11), JDK 21 + firebase-tools 15.39. firebase-tools warns that v16 will need Java 25.
+- `npm run deploy:rules`: done. `npm run deploy:functions`: refused (Spark plan).
+- **Manual checklists: not completed, results discarded.** The user reported S6 A1–A9 pass, then C1–C3 (window covered by full-screen apps), D1 (Snagit captured the sign-in window) and F2 (password not cleared) fail. A check showed the installed app was a **pre-Session 6 build from 16:23**:
+  - `app.asar` didn't match today's build and had no guard code
+  - the app log had no `[guard]` lines
+  - while signed out, the window had display affinity 0 and no topmost flag
+
+  The Session T installer had not replaced it, probably because the old app was running and both builds are 0.2.0. The features that "failed" aren't in that build. The user chose to move the manual tests to open items.
+
+### Differences from the plan
+- **Cloud Functions deploy dropped:** the Spark plan blocks it, and Firebase is removed in Session L, so there was no Blaze upgrade.
+- **Manual hardware tests not done:** moved to open items, best run on the local-only build after Session L.
+- **Plan direction changed mid-session (user decision):** local-only desktop app instead of a central server. This went beyond the "no new features" scope only as plan text; no code was changed for it.
+- **Extra:** the `test:rules` script fix (Node 24).
+
+### Still open (added to PLAN.md)
+- Manual hardware tests (S6, S4, S5). First make sure the current build is really installed: quit all app processes, check `app.asar` and the `[guard]` log lines. Retest C1, D1 and F2 first. Admin and Cloud Functions steps are N/A.
+- Give test builds their own version number, so a stale install is noticed.
+- Questions for Session L: Q21 (who writes the settings file), Q22 (update channel), Q23 (how long data stays on the PC). For S8: Q24 (can the EOD be skipped). For S7: Q20 (can the desktop call the 2C login API directly).
+- No Cloud Functions on `desktop-activity`: the live admin features listed above don't work until Firebase is removed. Accepted.
+
+### Next session prompt
+```
+Run Session L from docs/PLAN.md (Local-only mode).
+Follow CLAUDE.md: first read docs/PLAN.md and docs/SESSION_LOG.md, run git fetch
+and git status, and tell me if anything is waiting to be pushed.
+Direction (decided in Session T): local-only desktop app, no central database.
+Before coding, confirm with me Q21 (settings file), Q22 (update channel) and
+Q23 (how long data stays on the PC), using the proposed defaults if I agree,
+and confirm the on-PC storage choice (encrypted SQLite, PLAN.md section 3).
+1. Replace the Firebase upload with the local encrypted store (import the
+   current queue once); records stay on the PC, per Windows user.
+2. Read settings from the settings file instead of settings/main.
+3. Add a temporary local sign-in until the 2C login API arrives (Session 7),
+   keeping the S6 sign-in window, consent and the S5 sign-out flow.
+4. Remove Firebase (auth, sync, rules, functions, hosting) and apps/admin-web,
+   and the S5 remote end-session / removed-computer handling in the desktop.
+5. Set up the new update channel and give the build its own version number.
+6. "My sessions today" in the timer window reads the local store.
+Keep the S4-S6 behaviour unchanged and their tests passing. The EOD report is
+Session 8, not this one.
+At the end: run tests and typecheck, show the session summary, record it in
+docs/SESSION_LOG.md, update docs/PLAN.md, and give me the next session's
+prompt (Session 8). Do not push unless I ask.
+```
+
+**Pushed** no

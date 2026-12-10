@@ -1,5 +1,5 @@
 // Firestore security rules tests. Needs the Firestore emulator (Java):
-//   npx firebase emulators:exec --only firestore "node --test tests/rules/"
+//   npx firebase emulators:exec --only firestore "node --test tests/rules/*.test.mjs"
 import { after, before, beforeEach, describe, it } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing';

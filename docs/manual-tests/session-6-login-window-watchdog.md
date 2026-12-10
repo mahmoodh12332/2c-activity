@@ -86,3 +86,13 @@ To turn the on-top window off while developing: start the app with `AMP_LOGIN_GU
 | G10 | Laptop on battery: kill the app | Watchdog still restarts it |
 | G11 | Two Windows users on one PC, both signed in to the app | Each has their own task; killing one user's app does not affect the other |
 | G12 | Personal PC, standard (non-admin) account | Everything above works without a UAC prompt |
+
+## Results: Session T (10 Dec 2026)
+
+Build: `ActivityMonitorPro-Setup-0.2.0.exe` (unsigned) from `npm run dist:desktop`. Backend: Firebase `desktop-activity`, S5 rules and indexes deployed, **no Cloud Functions** (Spark plan), so admin-panel checks are N/A (local-only direction, see `docs/PLAN.md` section 1).
+
+**First run invalid:** A1–A9 were reported as pass, and C1–C3 (window covered), D1 (Snagit captured it) and F2 (password not cleared) as fail. The installed `app.asar` turned out to be a pre-Session 6 build from 16:23 (no sign-in guard code; the app log had no `[guard]` lines, and the window had no capture protection or topmost flag while signed out). The Session T installer had not replaced it, probably because the old app was still running and both builds are version 0.2.0. All S6 tests are re-run on the correct build.
+
+| # | Result | PC / setup | Note |
+| --- | --- | --- | --- |
+| G3 | N/A | | Admin panel alert needs Cloud Functions; parked with central storage |

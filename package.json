@@ -14,7 +14,7 @@
     "build:admin": "npm --prefix apps/admin-web run build",
     "typecheck": "npm run typecheck -w apps/desktop && npm --prefix apps/admin-web run build && npm --prefix functions run build",
     "test": "vitest run",
-    "test:rules": "firebase emulators:exec --only firestore --project demo-activity-monitor \"node --test tests/rules/\"",
+    "test:rules": "firebase emulators:exec --only firestore --project demo-activity-monitor \"node --test tests/rules/*.test.mjs\"",
     "deploy:rules": "firebase deploy --only firestore:rules,firestore:indexes",
     "deploy:functions": "npm --prefix functions run build && firebase deploy --only functions",
     "deploy:admin": "npm run build:admin && node scripts/stage-updates.mjs && firebase deploy --only hosting",
