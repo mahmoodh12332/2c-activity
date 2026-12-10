@@ -44,6 +44,11 @@ export interface LogRow {
   source?: 'extension' | 'address_bar' | 'window_title';
   /** app_events */
   detail?: string;
+  /** activities (Session 4): seconds with keyboard/mouse input, and per minute. */
+  activeSec?: number;
+  activeMinutes?: number[];
+  /** calls detected by microphone: the program using it. */
+  app?: string;
 }
 
 export interface AlertRow {

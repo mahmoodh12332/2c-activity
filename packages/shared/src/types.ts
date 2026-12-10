@@ -3,8 +3,10 @@ import type { Timestamp } from 'firebase/firestore';
 export type Role = 'employee' | 'admin';
 export type UserStatus = 'active' | 'paused' | 'idle' | 'offline';
 export type ActivityType = 'app' | 'browser' | 'call' | 'idle' | 'pause';
-export type CallProvider = 'zoom' | 'ringcentral';
-export type CallDetectedBy = 'process' | 'window' | 'extension';
+/** 'other' = a call found only because some other app (Teams, a browser...) is using the microphone. */
+export type CallProvider = 'zoom' | 'ringcentral' | 'other';
+/** 'microphone' = Windows reports the microphone in use (CapabilityAccessManager), no other sign of a call. */
+export type CallDetectedBy = 'process' | 'window' | 'extension' | 'microphone';
 export type UrlMode = 'full' | 'domain';
 export type LogCollection = 'activities' | 'application_logs' | 'browser_logs' | 'calls' | 'app_events';
 export type AppEventType =
@@ -16,7 +18,11 @@ export type AppEventType =
   | 'tracking_resumed'
   | 'consent_accepted'
   /** The previous run ended without a clean exit (killed in Task Manager, crashed, or power lost). */
-  | 'app_killed';
+  | 'app_killed'
+  /** The internet stopped answering (point in time: when the outage started). */
+  | 'internet_lost'
+  /** A finished outage: startedAt..endedAt; `detail` says how it ended (restored, paused, signed out). */
+  | 'internet_outage';
 export type AlertType = 'went_offline' | 'not_started' | 'app_killed';
 
 /** users/{uid} */
@@ -151,6 +157,13 @@ export interface ActivityRecord extends LogBase {
   label: string;
   refCollection?: LogCollection;
   refId?: string;
+  /**
+   * Activity level (app, browser and call records): seconds of this record in which
+   * there was any keyboard or mouse input. Never key content, never key counts.
+   */
+  activeSec?: number;
+  /** Active seconds in each minute of the record, from startedAt (0-60; the last minute may be partial). */
+  activeMinutes?: number[];
 }
 export interface TitleTime {
   title: string;
@@ -186,6 +199,8 @@ export interface CallRecord extends LogBase {
   provider: CallProvider;
   detectedBy: CallDetectedBy;
   title: string;
+  /** Microphone calls: the program using the microphone, e.g. "Microsoft Teams" (never a path). */
+  app?: string;
 }
 
 /** A point-in-time event (startedAt = endedAt, durationSec = 0). */
@@ -211,7 +226,9 @@ export interface LiveStatus {
   /** Label of the open session, e.g. "Visual Studio Code". */
   current: string | null;
   currentSince: number | null;
-  activeCalls: { provider: CallProvider; since: number; title: string }[];
+  activeCalls: { provider: CallProvider; detectedBy: CallDetectedBy; since: number; title: string; app?: string }[];
+  /** False while the internet is unreachable (tracking keeps going; records wait in the queue). */
+  online: boolean;
   pausedUntil: number | null;
   queueSize: number;
   extensionConnected: boolean;

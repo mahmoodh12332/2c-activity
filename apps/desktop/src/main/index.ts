@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, screen, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, screen, shell, Tray } from 'electron';
 import { join } from 'path';
 import { hostname, userInfo } from 'os';
 import { formatDuration, mergeSettings, type AppEventType, type LiveStatus, type OrgSettings } from '@shared';
@@ -7,6 +7,9 @@ import { SessionManager } from './sessionManager';
 import { WindowTracker } from './trackers/windowTracker';
 import { CallDetector } from './trackers/callDetector';
 import { IdleMonitor } from './trackers/idleMonitor';
+import { ActivitySampler } from './trackers/activitySampler';
+import { ConnectivityMonitor } from './trackers/connectivity';
+import { probeInternet } from './trackers/internetProbe';
 import { startBridge } from './bridge';
 import { setupAutoUpdate, type UpdateState } from './updater';
 import { logDir, setupFileLogging } from './logger';
@@ -35,6 +38,40 @@ const sessions = new SessionManager(queue);
 const windowTracker = new WindowTracker(sessions);
 const callDetector = new CallDetector(sessions);
 const idleMonitor = new IdleMonitor(sessions);
+const timers = {
+  setInterval: (fn: () => void, ms: number) => setInterval(fn, ms),
+  clearInterval: (h: unknown) => clearInterval(h as NodeJS.Timeout),
+  now: () => Date.now(),
+};
+const activitySampler = new ActivitySampler((at) => sessions.onInputSample(at), {
+  ...timers,
+  getIdleSeconds: () => powerMonitor.getSystemIdleTime(),
+});
+const connectivity = new ConnectivityMonitor(
+  (online, at) => {
+    console.info(online ? '[network] internet reachable again' : `[network] internet unreachable since ${new Date(at).toLocaleTimeString()}`);
+    sessions.onConnectivity(online, at);
+    // Back online: upload what was queued during the outage straight away.
+    if (online) mainWindow?.webContents.send('queue:ready');
+  },
+  { ...timers, probe: probeInternet },
+);
+
+/** Start or stop every tracker together (sign-in / sign-out / quit). */
+function startTrackers(): void {
+  windowTracker.start();
+  callDetector.start();
+  idleMonitor.start();
+  activitySampler.start();
+  connectivity.start();
+}
+function stopTrackers(): void {
+  windowTracker.stop();
+  callDetector.stop();
+  idleMonitor.stop();
+  activitySampler.stop();
+  connectivity.stop();
+}
 const runState = new RunState(app.getPath('userData'));
 
 /* ------------------------------ single instance ------------------------------ */
@@ -75,6 +112,7 @@ function boot(): void {
     if (uid) sessions.recordPastEvent(uid, 'app_killed', detail, lastAliveAt);
   }
   registerIpc();
+  powerMonitor.on('resume', () => connectivity.onWake());
   startBridge(sessions, callDetector);
   createWindow();
   createGuard();
@@ -324,16 +362,12 @@ function registerIpc(): void {
     sessions.start(uid, merged);
     runState.setUid(uid);
     ensureWatchdogTask();
-    windowTracker.start();
-    callDetector.start();
-    idleMonitor.start();
+    startTrackers();
     return sessions.getStatus();
   });
 
   ipcMain.handle('tracking:stop', (_e, reason?: 'signed_out') => {
-    windowTracker.stop();
-    callDetector.stop();
-    idleMonitor.stop();
+    stopTrackers();
     sessions.stop(reason);
     runState.setUid(null);
     queue.releaseAll();
@@ -423,9 +457,7 @@ async function quit(): Promise<void> {
   runState.markClean('user_quit');
   guard?.deactivate();
   // Close open sessions (and record the quit) so the last minutes are not lost.
-  windowTracker.stop();
-  callDetector.stop();
-  idleMonitor.stop();
+  stopTrackers();
   sessions.stop('app_quit');
   await flushRenderer('quit');
   await queue.saveNow().catch(() => undefined);

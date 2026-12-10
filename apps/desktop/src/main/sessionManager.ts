@@ -45,6 +45,8 @@ export interface ActiveCall {
   provider: CallProvider;
   detectedBy: CallDetectedBy;
   title: string;
+  /** Microphone calls: friendly name of the program using the microphone. */
+  app?: string;
 }
 
 type OpenKind = 'app' | 'browser' | 'call' | 'idle' | 'pause';
@@ -84,6 +86,17 @@ const EXTENSION_TAB_FRESH_MS = 90 * 1000;
 const ADDRESS_BAR_FRESH_MS = 5 * 1000;
 const MAX_TITLES = 10;
 const MAX_PAGES = 15;
+/** Firestore rules cap durationSec at one day. */
+const MAX_EVENT_SEC = 86_400;
+
+/** Microphone-only calls are recorded but don't stop idle yet (the capped exemption is Session 5). */
+const isMicCall = (c?: ActiveCall) => c?.detectedBy === 'microphone';
+
+function callLabel(c: ActiveCall): string {
+  if (c.provider === 'zoom') return 'Zoom call';
+  if (c.provider === 'ringcentral') return 'RingCentral call';
+  return `Call · ${c.app || 'microphone in use'}`;
+}
 
 /** "GitHub - Google Chrome" -> "GitHub"; "Inbox - Work - Microsoft Edge" -> "Inbox". */
 export function cleanBrowserTitle(title: string): string {
@@ -121,6 +134,12 @@ export class SessionManager extends EventEmitter {
   private startedOnce = false;
   /** Seconds since the last keyboard/mouse input, reported by the idle monitor. */
   private inputIdleSec = 0;
+  /** Epoch seconds (floor(ms / 1000)) in which there was keyboard/mouse input while active. */
+  private activeSeconds = new Set<number>();
+  /** Last reading from the connectivity monitor. */
+  private online = true;
+  /** Open internet outage (recorded only while tracking is active or idle, never while paused). */
+  private outage: { startedAt: number } | null = null;
   public extensionLastSeen = 0;
   public lastSyncAt: number | null = null;
   public lastSyncError: string | null = null;
@@ -141,6 +160,7 @@ export class SessionManager extends EventEmitter {
       this.state = 'active';
       this.tickTimer = setInterval(() => this.tick(), 30_000);
       this.reevaluateFocus();
+      if (!this.online) this.openOutage(Date.now());
     }
     this.emitStatus();
   }
@@ -151,6 +171,7 @@ export class SessionManager extends EventEmitter {
     this.closeFocus(now);
     this.closeAway(now);
     this.closeAllCalls(now);
+    this.closeOutage(now, reason === 'app_quit' ? 'Still offline when the app was closed' : 'Still offline when tracking stopped');
     if (reason && this.state !== 'stopped') {
       this.recordEvent(reason, reason === 'app_quit' ? 'App closed from the tray' : 'Signed out');
     }
@@ -161,6 +182,8 @@ export class SessionManager extends EventEmitter {
     this.pausedUntil = null;
     this.state = 'stopped';
     this.uid = null;
+    this.activeSeconds.clear();
+    this.online = true; // the connectivity monitor restarts with the next sign-in
     this.emitStatus();
   }
 
@@ -208,18 +231,13 @@ export class SessionManager extends EventEmitter {
     const now = Date.now();
     const seen = new Set<string>();
     for (const c of active) {
-      const key = `${c.provider}:${c.detectedBy}`;
+      const key = `${c.provider}:${c.detectedBy}:${c.app ?? ''}`;
       seen.add(key);
       if (!this.calls.has(key)) {
-        this.calls.set(key, {
-          kind: 'call',
-          key,
-          label: c.provider === 'zoom' ? 'Zoom call' : 'RingCentral call',
-          startedAt: now,
-          call: c,
-        });
+        this.calls.set(key, { kind: 'call', key, label: callLabel(c), startedAt: now, call: c });
         // A call while idle means the person is working: end the idle period.
-        if (this.state === 'idle') this.onIdleChange(false, now);
+        // Not for microphone-only calls yet: that exemption gets an admin cap in Session 5.
+        if (this.state === 'idle' && !isMicCall(c)) this.onIdleChange(false, now);
       }
     }
     for (const [key, open] of this.calls) {
@@ -227,6 +245,30 @@ export class SessionManager extends EventEmitter {
         this.emitClosed(open, now);
         this.calls.delete(key);
       }
+    }
+    this.emitStatus();
+  }
+
+  /**
+   * From the activity sampler, once a second while there was keyboard/mouse input in
+   * the last second. Only the fact "input happened in this second" is kept.
+   */
+  onInputSample(at: number = Date.now()): void {
+    if (this.state !== 'active') return;
+    this.activeSeconds.add(Math.floor(at / 1000));
+  }
+
+  /**
+   * From the connectivity monitor: the internet stopped answering (`at` = first failed
+   * check) or answers again. Outages become an `internet_lost` event at the start and
+   * an `internet_outage` period at the end.
+   */
+  onConnectivity(online: boolean, at: number = Date.now()): void {
+    if (online === this.online) return;
+    this.online = online;
+    if (this.state === 'active' || this.state === 'idle') {
+      if (!online) this.openOutage(at);
+      else this.closeOutage(at, 'Connection restored');
     }
     this.emitStatus();
   }
@@ -240,7 +282,7 @@ export class SessionManager extends EventEmitter {
     if (this.state === 'stopped' || this.state === 'paused') return;
     const now = Date.now();
     if (isIdle && this.state !== 'idle') {
-      if (this.calls.size > 0) return; // calls are never idle
+      if ([...this.calls.values()].some((c) => !isMicCall(c.call))) return; // calls are never idle
       const start = Math.min(Math.max(idleStartedAt, this.focus?.startedAt ?? idleStartedAt), now);
       this.closeFocus(start);
       this.away = { kind: 'idle', key: 'idle', label: 'Idle', startedAt: start };
@@ -260,6 +302,7 @@ export class SessionManager extends EventEmitter {
       this.closeFocus(now);
       this.closeAway(now);
       this.closeAllCalls(now);
+      this.closeOutage(now, 'Still offline when tracking was paused');
       this.away = { kind: 'pause', key: 'pause', label: 'Paused', startedAt: now };
       this.state = 'paused';
       this.recordEvent('tracking_paused', minutes ? `Paused for ${minutes} minutes` : 'Paused until resumed');
@@ -279,9 +322,11 @@ export class SessionManager extends EventEmitter {
     if (this.resumeTimer) clearTimeout(this.resumeTimer);
     this.resumeTimer = null;
     this.pausedUntil = null;
-    this.closeAway(Date.now());
+    const now = Date.now();
+    this.closeAway(now);
     this.state = 'active';
     this.recordEvent('tracking_resumed', 'Tracking resumed');
+    if (!this.online) this.openOutage(now);
     this.reevaluateFocus();
     this.emitStatus();
   }
@@ -291,6 +336,18 @@ export class SessionManager extends EventEmitter {
     if (!this.uid) return;
     const now = Date.now();
     const data: AppEventRecord = { day: localDay(now), startedAt: now, endedAt: now, durationSec: 0, tz: currentTimeZone(), type, detail };
+    this.queue.push([{ id: randomUUID(), collection: 'app_events', uid: this.uid, queuedAt: now, data }]);
+    this.emit('queued', this.queue.size);
+  }
+
+  /** Queue an event dated in the past, or a period event (startedAt..endedAt), for the signed-in user. */
+  recordEventAt(type: AppEventType, detail: string, startedAt: number, endedAt: number = startedAt): void {
+    if (!this.uid) return;
+    const now = Date.now();
+    const start = Math.min(startedAt, now);
+    const end = Math.max(start, Math.min(endedAt, now));
+    const durationSec = Math.min(MAX_EVENT_SEC, Math.round((end - start) / 1000));
+    const data: AppEventRecord = { day: localDay(start), startedAt: start, endedAt: end, durationSec, tz: currentTimeZone(), type, detail };
     this.queue.push([{ id: randomUUID(), collection: 'app_events', uid: this.uid, queuedAt: now, data }]);
     this.emit('queued', this.queue.size);
   }
@@ -318,9 +375,12 @@ export class SessionManager extends EventEmitter {
       currentSince: current?.startedAt ?? null,
       activeCalls: [...this.calls.values()].map((c) => ({
         provider: c.call!.provider,
+        detectedBy: c.call!.detectedBy,
         since: c.startedAt,
         title: c.call!.title,
+        ...(c.call!.app ? { app: c.call!.app } : {}),
       })),
+      online: this.online,
       pausedUntil: this.pausedUntil,
       queueSize: this.queue.size,
       extensionConnected: Date.now() - this.extensionLastSeen < 120_000,
@@ -433,7 +493,41 @@ export class SessionManager extends EventEmitter {
     this.focus = splitIfDue(this.focus);
     this.away = splitIfDue(this.away);
     for (const [key, open] of this.calls) this.calls.set(key, splitIfDue(open)!);
+    this.pruneActiveSeconds(now);
     this.emitStatus();
+  }
+
+  /** Forget input seconds older than every open session (they can no longer be used). */
+  private pruneActiveSeconds(now: number): void {
+    const starts = [now, ...(this.focus ? [this.focus.startedAt] : []), ...[...this.calls.values()].map((c) => c.startedAt)];
+    const oldest = Math.floor(Math.min(...starts) / 1000);
+    for (const sec of this.activeSeconds) if (sec < oldest) this.activeSeconds.delete(sec);
+  }
+
+  /** Active input seconds in [startedAt, endedAt), in total and per minute from startedAt. */
+  private activityBetween(startedAt: number, endedAt: number): { activeSec: number; activeMinutes: number[] } {
+    const minutes = new Array<number>(Math.max(1, Math.ceil((endedAt - startedAt) / 60_000))).fill(0);
+    let activeSec = 0;
+    for (const sec of this.activeSeconds) {
+      const ms = sec * 1000;
+      if (ms < startedAt || ms >= endedAt) continue;
+      activeSec++;
+      minutes[Math.floor((ms - startedAt) / 60_000)]++;
+    }
+    return { activeSec, activeMinutes: minutes };
+  }
+
+  private openOutage(at: number): void {
+    if (this.outage) return;
+    this.outage = { startedAt: at };
+    this.recordEventAt('internet_lost', 'The internet stopped answering', at);
+  }
+
+  private closeOutage(at: number, detail: string): void {
+    if (!this.outage) return;
+    const { startedAt } = this.outage;
+    this.outage = null;
+    this.recordEventAt('internet_outage', detail, startedAt, at);
   }
 
   private closeFocus(at: number): void {
@@ -501,6 +595,9 @@ export class SessionManager extends EventEmitter {
     const sec = (ms: number) => Math.max(1, Math.round(ms / 1000));
     const top = parts[0];
 
+    // Activity level on every app, browser and call record.
+    const level = open.kind === 'app' || open.kind === 'browser' || open.kind === 'call' ? this.activityBetween(startedAt, endedAt) : null;
+
     if (open.kind === 'app' && open.app) {
       const id = randomUUID();
       const data: AppLogRecord = {
@@ -510,7 +607,7 @@ export class SessionManager extends EventEmitter {
         titles: parts.slice(0, MAX_TITLES).map((p) => ({ title: p.title.slice(0, 300), sec: sec(p.ms) })),
       };
       items.push({ id, collection: 'application_logs', uid, queuedAt, data });
-      items.push(activity('app', { refCollection: 'application_logs', refId: id }));
+      items.push(activity('app', { refCollection: 'application_logs', refId: id, ...level }));
     } else if (open.kind === 'browser' && open.browser) {
       const id = randomUUID();
       const domainOnly = this.settings.urlMode === 'domain';
@@ -524,12 +621,12 @@ export class SessionManager extends EventEmitter {
         ...(domainOnly ? {} : { pages: parts.slice(0, MAX_PAGES).map((p) => ({ url: p.url.slice(0, 2000), title: p.title.slice(0, 300), sec: sec(p.ms) })) }),
       };
       items.push({ id, collection: 'browser_logs', uid, queuedAt, data });
-      items.push(activity('browser', { refCollection: 'browser_logs', refId: id }));
+      items.push(activity('browser', { refCollection: 'browser_logs', refId: id, ...level }));
     } else if (open.kind === 'call' && open.call) {
       const id = randomUUID();
       const data: CallRecord = { ...base, ...open.call };
       items.push({ id, collection: 'calls', uid, queuedAt, data });
-      items.push(activity('call', { refCollection: 'calls', refId: id }));
+      items.push(activity('call', { refCollection: 'calls', refId: id, ...level }));
     } else if (open.kind === 'idle' || open.kind === 'pause') {
       items.push(activity(open.kind));
     }

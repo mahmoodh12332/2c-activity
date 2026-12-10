@@ -132,3 +132,68 @@ has arrived). Do not push unless I ask.
 ```
 
 **Pushed** yes (commit 0cc83c4 "Add on-top sign-in window and watchdog (Session 6)")
+
+## Session 4: Tracking engine (2026-12-10)
+
+**Before starting:** git was clean and in sync with `origin/main`; nothing was waiting to be pushed. Q19 confirmed with the user: the proposed default, full URLs (as today). The local-storage decision is still pending, so the work stayed desktop-first: new record fields in `packages/shared` and the desktop queue, no new Firebase collections, and no Cloud Functions changes.
+
+### What was built
+- **Activity level (Q4: active seconds per minute):** once a second the app asks Windows whether there was any keyboard or mouse input in the last second. There is no keyboard hook, and keys are never seen or counted. Every app, website and call record now carries `activeSec` (seconds with input) and `activeMinutes` (seconds with input in each minute). Nothing is counted while idle, paused or signed out, and the numbers stay correct when a record is split into 10-minute pieces or at midnight. Code: `apps/desktop/src/main/trackers/activitySampler.ts`, `SessionManager.onInputSample`.
+- **Microphone-in-use calls:** every 5 s the call detector reads the Windows microphone usage list (`CapabilityAccessManager\ConsentStore\microphone`, through `reg.exe`). When a program is using the microphone and no Zoom/RingCentral window or extension already shows a call, a call is recorded with `detectedBy: 'microphone'`. Zoom and RingCentral keep their provider; anything else (Teams, a browser, WhatsApp...) is provider `'other'` with the program's friendly name in `app`. Only the exe or package name is kept, never the full path, which would contain the Windows user name. Excluded apps and this app are ignored, including Store apps such as new Teams (`msteams`, matched to `ms-teams.exe`). Microphone-only calls do **not** stop idle yet: that exemption needs the admin cap in Session 5. Code: `trackers/microphone.ts`, `trackers/callDetector.ts`.
+- **Internet connectivity periods:** every 15 s the app checks that the backend (Firestore for now) answers. Two failed checks in a row count as an outage, dated from the first failure. Waking from sleep gets a 45 s grace period. An outage writes an `internet_lost` event when it starts and an `internet_outage` period (start, end, duration, how it ended) when the connection is back, or when tracking is paused, stopped or quit while offline. Nothing is recorded while paused. When the connection returns, the queue uploads at once. Code: `trackers/connectivity.ts`, `trackers/internetProbe.ts`, `SessionManager.onConnectivity`.
+- **Admin web, Person page:** new "Activity level" stat; a green "Input" lane on the day timeline (darker = more input in that minute); an Activity % column on the Timeline tab; calls show the program name and "Microphone in use"; a new **Internet outages** card (lost, back, duration, how it ended, total offline); amber outage marks on the Events lane; extra CSV columns (active seconds, activity level %, program). Existing layout and columns are unchanged; the new columns are added at the end.
+- **Admin web, Reports:** "Activity level" stat for one person, an Activity column in the per-day and per-person tables, and an "activity level %" column at the end of all three CSVs. It is worked out from the raw activity records (app and browser time only, since calls run alongside them). Days from before Session 4 show "-".
+- **Titles, URLs and per-app exclusion verified:** tests show that full URLs and page titles are recorded by default (Q19) along with every window title, and that an excluded app leaves no app log, no activity and no title anywhere in the queue. An excluded browser is ignored even when the extension reports its tab, and an exclusion added while the app is in front stops its record at once. One fix: the app used to read an excluded browser's address bar (without storing it); it no longer reads it at all.
+- **Shared code:** new fields in `packages/shared/src/types.ts` (`activeSec`, `activeMinutes`, `CallRecord.app`, provider `'other'`, `detectedBy: 'microphone'`, `internet_lost` / `internet_outage`, `LiveStatus.online`). New helpers in `packages/shared/src/tracking.ts` (activity %, call labels, outage list) used by the admin web and the desktop dashboard.
+- **Firestore rules:** calls may now have provider `'other'`, and `app_events` may now be `internet_lost` or `internet_outage`. Test cases added to `tests/rules/firestore.rules.test.mjs`. No new collections.
+- **Consent text:** now mentions the activity level ("which keys you press and what you type are never recorded"), microphone use by other programs with the program's name, and internet drops. `CONSENT_VERSION` raised from 2 to 3.
+- **Manual test checklist:** `docs/manual-tests/session-4-tracking-engine.md` (activity level, microphone calls, outages, titles/URLs/exclusion).
+
+### Results
+- `npm test`: pass (81 tests, 27 of them new).
+- `npm run typecheck`: pass (desktop, admin web, functions).
+- `npm run test:rules`: **not run.** `firestore.rules` changed, but the Firestore emulator needs Java 11 or newer and this PC still has Java 8. The new rules cases (and the Session 6 one) have never been run.
+- `npm run build:desktop`: builds.
+- The microphone parser was checked against the real registry output of this PC (Teams, WhatsApp and Sound Recorder entries). No live call, Wi-Fi drop or sleep test was done: see the manual checklist.
+
+### Differences from the plan
+- **Consent text changed now, not in Session 11:** the plan left the final consent text (activity level, microphone) to S11. The app now records both, and employees, some on personal PCs, must be told what is recorded, so the text was updated and `CONSENT_VERSION` raised to 3. Everyone sees the notice once more; S11 still writes the final text.
+- **Microphone calls don't stop idle yet:** the plan says "S4 detect, S5 exempt". Treating microphone calls like Zoom windows would have exempted them from idle with no cap, so they are recorded but leave idle alone until the capped exemption in S5.
+- **Outages as a start event plus a period:** the plan said "connectivity lost/restored". One `internet_lost` event at the start plus one `internet_outage` period at the end gives the outage view full periods, and still shows outages whose end was never recorded (app killed while offline). It also lets a pause or sign-out end the period honestly ("Still offline when tracking was paused") instead of claiming the connection came back.
+- **Connectivity means "the backend answers", not "the network adapter is up":** the app checks the Firestore host (any HTTP answer counts). That is what matters for syncing, and it is one constant to change to the company server in Session 3.
+- **No Cloud Functions change:** daily summaries were not given an activity total. Reports already work from the raw activity records, so the server summaries in S2 will add it instead.
+
+### Still open (added to PLAN.md)
+- **Deploy the rules before the Session 4 desktop build goes out** (`npm run deploy:rules`). Older rules refuse microphone calls and outage events, and the desktop sync drops refused records as "already saved", so they would be lost.
+- Run the Session 4 manual checklist on Windows, especially B6: a program that crashes during a call must not leave a microphone call open.
+- Install Java 11+ so the rules tests (S6 and S4 cases) can run.
+- Backend carry-over: S1 schema fields (`active_sec`, `active_minutes`, `calls.app`, provider `'other'`, internet events); S2 summaries add input seconds; S3 points the connectivity check at the server.
+- Session 5: the capped microphone exemption (`isMicCall` in `sessionManager.ts`), the "activity level on/off" setting must stop the sampler, and the Sessions tab includes the internet events.
+- Store apps other than Teams/WhatsApp may need exe-name aliases for exclusion (`PACKAGE_EXES`).
+
+### Next session prompt
+```
+Run Session 5 from docs/PLAN.md (Timer, breaks, automatic logoff and session audit).
+Follow CLAUDE.md: first read docs/PLAN.md and docs/SESSION_LOG.md, run git fetch
+and git status, and tell me if anything is waiting to be pushed.
+The local-storage decision is still pending (see the status note in PLAN.md
+section 6): keep this session desktop-first, put new record shapes in
+packages/shared and the desktop queue, use today's Firebase only where needed,
+and don't add new Firebase collections unless you ask me first (the session
+audit and devices list may need one: ask before adding it).
+Confirm Q3, Q5 and Q13 with me (use the proposed defaults if I don't answer) and
+implement the Session 5 checklist: timer window with Pause (reason) / Resume /
+Stop-Sign Out, idle engine with the topmost warning window (built like the S6
+reminder windows) and Still here, idle time discarded, immediate logoff on
+lock/sleep/user switch, the capped microphone exemption (S4 left microphone
+calls out of the idle rules: isMicCall in sessionManager.ts), flush before every
+logoff, session events with device, admin Sessions tab (including the S4
+internet events), the new admin settings (incl. activity level on/off), remote
+end session and devices per user, and idle engine tests with a fake clock.
+At the end: run tests and typecheck (and test:rules if firestore.rules changed),
+show the session summary, record it in docs/SESSION_LOG.md, update docs/PLAN.md,
+and give me the next session's prompt (Session 7 if the 2C login API has
+arrived, otherwise ask me). Do not push unless I ask.
+```
+
+**Pushed** yes (commit "Add activity level, mic calls and outage tracking (Session 4)")

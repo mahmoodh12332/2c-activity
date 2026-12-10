@@ -51,7 +51,9 @@ export class WindowTracker {
       let tab: TabInfo | undefined;
       const browser = BROWSER_PROCESSES[processName];
       const s = this.sessions.currentSettings;
-      if (browser && s.trackBrowser && !this.sessions.hasFreshExtensionTab(browser)) {
+      // An excluded browser is not looked at at all (its address bar is never read).
+      const excluded = s.excludedApps.some((a) => a.toLowerCase() === processName);
+      if (browser && s.trackBrowser && !excluded && !this.sessions.hasFreshExtensionTab(browser)) {
         const url = await this.urls.read(w.id, snapshot.title);
         if (url) tab = { browser, url, title: cleanBrowserTitle(snapshot.title), receivedAt: Date.now(), source: 'address_bar' };
       }

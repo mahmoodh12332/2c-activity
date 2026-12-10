@@ -46,6 +46,11 @@ describe('log collections', () => {
     await assertSucceeds(setDoc(doc(employee(), 'application_logs/new'), log('emp1', { appName: 'Code' })));
     await assertSucceeds(setDoc(doc(employee(), 'app_events/new'), log('emp1', { type: 'app_quit', durationSec: 0, detail: 'x' })));
     await assertSucceeds(setDoc(doc(employee(), 'app_events/killed'), log('emp1', { type: 'app_killed', durationSec: 0, detail: 'x' })));
+    // Session 4: microphone calls, activity level, internet outages.
+    await assertSucceeds(setDoc(doc(employee(), 'calls/mic'), log('emp1', { provider: 'other', detectedBy: 'microphone', title: 'x', app: 'Microsoft Teams' })));
+    await assertSucceeds(setDoc(doc(employee(), 'activities/level'), log('emp1', { type: 'app', label: 'Code', activeSec: 42, activeMinutes: [42] })));
+    await assertSucceeds(setDoc(doc(employee(), 'app_events/lost'), log('emp1', { type: 'internet_lost', durationSec: 0, detail: 'x' })));
+    await assertSucceeds(setDoc(doc(employee(), 'app_events/outage'), log('emp1', { type: 'internet_outage', durationSec: 300, detail: 'Connection restored' })));
   });
 
   it("refuses records written for someone else, or with a bad shape", async () => {
@@ -53,6 +58,8 @@ describe('log collections', () => {
     await assertFails(setDoc(doc(employee(), 'activities/x'), log('emp1', { type: 'hacking', label: 'x' })));
     await assertFails(setDoc(doc(employee(), 'activities/x'), log('emp1', { type: 'app', label: 'x', durationSec: 999999 })));
     await assertFails(setDoc(doc(employee(), 'app_events/x'), log('emp1', { type: 'made_up', detail: 'x' })));
+    await assertFails(setDoc(doc(employee(), 'calls/x'), log('emp1', { provider: 'skype', detectedBy: 'microphone', title: 'x' })));
+    await assertFails(setDoc(doc(employee(), 'app_events/x'), log('emp1', { type: 'internet_outage', durationSec: 90000, detail: 'x' })));
   });
 
   it('keeps records append-only for everyone', async () => {

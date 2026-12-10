@@ -3,6 +3,7 @@ import { collection, getDocs, onSnapshot, orderBy, query, where, type Timestamp 
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { db } from '@shared/firebase';
 import {
+  callProviderLabel,
   addDays,
   formatClock,
   formatDuration,
@@ -221,7 +222,7 @@ function LiveCard({ status, now, dayStart }: { status: LiveStatus | null; now: n
           {(status.state === 'active' || status.state === 'idle') && status.currentSince ? `for ${since} · since ${clock(status.currentSince)}` : ''}
           {status.activeCalls.length > 0 && (
             <span className="ml-2 rounded bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-800">
-              In {status.activeCalls.map((c) => (c.provider === 'zoom' ? 'Zoom' : 'RingCentral')).join(' + ')} call
+              In {status.activeCalls.map((c) => callProviderLabel(c.provider, c.app)).join(' + ')} call
             </span>
           )}
         </p>

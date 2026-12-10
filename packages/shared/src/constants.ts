@@ -4,7 +4,7 @@ import type { OrgSettings } from './types';
 export const ORG_ID = 'main';
 
 /** Bump when the consent text changes; users must accept again. */
-export const CONSENT_VERSION = 2;
+export const CONSENT_VERSION = 3;
 
 /** Local port the browser extension posts to (127.0.0.1 only). */
 export const BRIDGE_PORT = 47615;
@@ -54,8 +54,9 @@ export const CONSENT_TEXT = `Activity Monitor Pro records your work activity on 
 
 • The name and window title of the application you are using, and for how long.
 • The full web address (URL) and page title of the active browser tab, through the company browser extension.
-• When you are in a Zoom or RingCentral call, and how long it lasts. Calls are never joined, recorded or listened to.
-• When the computer is idle, locked or asleep.
+• Whether the keyboard or mouse was used in each second, shown as an activity level. Which keys you press and what you type are never recorded.
+• When you are in a call, and how long it lasts: Zoom and RingCentral calls, and times when another program (for example Teams or a browser) is using the microphone, with that program's name. Calls are never joined, recorded or listened to.
+• When the computer is idle, locked or asleep, and when the internet connection drops and comes back.
 
 To keep tracking reliable, the app adds a small scheduled task for your Windows account that restarts it if it is closed unexpectedly. If the app is closed from Task Manager or crashes, your administrator is told. Uninstalling the app removes the task.
 

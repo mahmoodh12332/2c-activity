@@ -1,6 +1,21 @@
 import { Component, computed, effect, inject, signal } from '@angular/core';
 import { ActivatedRoute, RouterLink } from '@angular/router';
-import { addDays, formatDuration, localDay, timeInZone, zoneLabel, type ActivityType, type LogCollection, type UserProfile } from '@shared';
+import {
+  activityLevel,
+  addDays,
+  callDetectedByLabel,
+  callProviderLabel,
+  formatDuration,
+  formatLevel,
+  localDay,
+  outagesFromEvents,
+  sumActivity,
+  timeInZone,
+  zoneLabel,
+  type ActivityType,
+  type LogCollection,
+  type UserProfile,
+} from '@shared';
 import { TYPE_COLORS, effectiveStatus, hours, userLogsQuery, userSummariesQuery, type LogRow, type SummaryRow } from '../core/data';
 import { liveDoc, liveQuery } from '../core/live';
 import { downloadCsv } from '../core/csv';
@@ -24,7 +39,12 @@ const EVENT_LABELS: Record<string, string> = {
   tracking_resumed: 'Resumed',
   consent_accepted: 'Consent accepted',
   app_killed: 'App closed unexpectedly',
+  internet_lost: 'Internet lost',
+  internet_outage: 'Internet outage',
 };
+
+/** Colour of one minute on the activity lane: stronger green = more seconds with input. */
+const levelColor = (sec: number) => `rgba(16, 185, 129, ${(0.15 + 0.85 * Math.min(sec, 60) / 60).toFixed(2)})`;
 
 interface Segment {
   id: string;
@@ -66,12 +86,13 @@ interface Segment {
       </div>
       <app-error-note [error]="logs.error() ?? month.error()" />
 
-      <div class="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-5">
+      <div class="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-6">
         <app-stat label="Apps" [value]="fmt(totals().app)" />
         <app-stat label="Browser" [value]="fmt(totals().browser)" />
         <app-stat label="Calls" [value]="fmt(totals().call)" />
         <app-stat label="Idle" [value]="fmt(totals().idle)" />
         <app-stat label="Paused" [value]="fmt(totals().pause)" />
+        <app-stat label="Activity level" [value]="levelText(dayLevel())" />
       </div>
 
       <div class="mb-6 grid gap-4 lg:grid-cols-2">
@@ -168,6 +189,16 @@ interface Segment {
                 </div>
               </div>
             }
+            @if (s.activity.length) {
+              <div class="flex items-center gap-3">
+                <span class="w-10 text-xs text-slate-500" title="Seconds per minute with keyboard or mouse input">Input</span>
+                <div class="relative h-6 flex-1 overflow-hidden rounded bg-slate-100">
+                  @for (seg of s.activity; track seg.id) {
+                    <div class="absolute top-0 h-full" [style.left.%]="seg.left" [style.width.%]="seg.width" [style.background]="seg.color" [title]="seg.title"></div>
+                  }
+                </div>
+              </div>
+            }
             @if (s.events.length) {
               <div class="flex items-center gap-3">
                 <span class="w-10 text-xs text-slate-500">Events</span>
@@ -184,6 +215,35 @@ interface Segment {
           </div>
         } @else {
           <p class="text-sm text-slate-500">Nothing recorded.</p>
+        }
+      </div>
+
+      <div class="card mb-6">
+        <div class="mb-3 flex items-baseline justify-between gap-3">
+          <h2 class="font-semibold">Internet outages</h2>
+          @if (outages().length) {
+            <span class="text-sm text-slate-500">{{ outages().length }} on this day · {{ fmt(outageTotal()) }} offline</span>
+          }
+        </div>
+        @if (!outages().length) {
+          <p class="text-sm text-slate-500">No internet outages recorded on this day.</p>
+        } @else {
+          <table class="table">
+            <thead>
+              <tr><th>Lost</th><th>Back</th><th class="text-right">Duration</th><th>How it ended</th></tr>
+            </thead>
+            <tbody>
+              @for (o of outages(); track o.id) {
+                <tr>
+                  <td class="whitespace-nowrap">{{ clock(o.startedAt) }}</td>
+                  <td class="whitespace-nowrap">{{ o.endedAt === null ? '-' : clock(o.endedAt) }}</td>
+                  <td class="whitespace-nowrap text-right">{{ o.durationSec === null ? 'unknown' : fmt(o.durationSec) }}</td>
+                  <td class="text-slate-600">{{ o.detail }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+          <p class="mt-2 text-xs text-slate-400">Times when the app could not reach the server. Tracking kept going; records were uploaded once the connection was back.</p>
         }
       </div>
 
@@ -215,7 +275,7 @@ interface Segment {
                   <th>End</th>
                   <th class="text-right">Duration</th>
                   @switch (tab()) {
-                    @case ('activities') { <th>Type</th><th>What</th> }
+                    @case ('activities') { <th>Type</th><th>What</th><th class="text-right">Activity</th> }
                     @case ('application_logs') { <th>Application</th><th>Window titles</th> }
                     @case ('browser_logs') { <th>Website</th><th>Pages</th> }
                     @case ('calls') { <th>Provider</th><th>Detected by</th> }
@@ -230,7 +290,10 @@ interface Segment {
                     <td class="whitespace-nowrap">{{ time(r, 'endedAt') }}</td>
                     <td class="whitespace-nowrap text-right">{{ fmt(r.durationSec) }}</td>
                     @switch (tab()) {
-                      @case ('activities') { <td class="capitalize">{{ r.type }}</td><td>{{ r.label }}</td> }
+                      @case ('activities') {
+                        <td class="capitalize">{{ r.type }}</td><td>{{ r.label }}</td>
+                        <td class="whitespace-nowrap text-right" [title]="r.activeSec !== undefined ? r.activeSec + ' s with input' : 'Not measured'">{{ levelText(recordLevel(r)) }}</td>
+                      }
                       @case ('application_logs') {
                         <td class="whitespace-nowrap font-medium">{{ r.appName }}</td>
                         <td class="max-w-xl">
@@ -282,7 +345,7 @@ interface Segment {
                           }
                         </td>
                       }
-                      @case ('calls') { <td class="capitalize">{{ r.provider }}</td><td>{{ r.detectedBy }}</td> }
+                      @case ('calls') { <td>{{ providerLabel(r) }}</td><td>{{ detectedLabel(r.detectedBy) }}</td> }
                       @case ('app_events') { <td class="font-medium">{{ eventLabel(r.type) }}</td><td class="text-slate-600">{{ r.detail }}</td> }
                     }
                   </tr>
@@ -407,6 +470,48 @@ export class PersonPage {
     return EVENT_LABELS[type ?? ''] ?? type ?? '';
   }
 
+  providerLabel(r: LogRow): string {
+    return callProviderLabel(r.provider, r.app);
+  }
+
+  detectedLabel(by?: string): string {
+    return callDetectedByLabel(by);
+  }
+
+  levelText(level: number | null): string {
+    return formatLevel(level);
+  }
+
+  /** Activity level of one record, or null for idle/pause and records made before Session 4. */
+  recordLevel(r: LogRow): number | null {
+    return typeof r.activeSec === 'number' ? activityLevel(r.activeSec, r.durationSec) : null;
+  }
+
+  clock(ms: number): string {
+    return timeInZone(ms, this.zoneFor(), true);
+  }
+
+  /** Activity level for the day over app and browser time (calls run alongside it). */
+  dayLevel = computed(() => {
+    const { activeSec, trackedSec } = sumActivity(this.dayActivities.rows());
+    return activityLevel(activeSec, trackedSec);
+  });
+
+  outages = computed(() =>
+    outagesFromEvents(
+      this.dayEvents.rows().map((e) => ({
+        id: e.id,
+        type: e.type,
+        startedAt: e.startedAt.toMillis(),
+        endedAt: e.endedAt.toMillis(),
+        durationSec: e.durationSec,
+        detail: e.detail,
+      })),
+    ),
+  );
+
+  outageTotal = computed(() => this.outages().reduce((n, o) => n + (o.durationSec ?? 0), 0));
+
   totals = computed(() => {
     const t: Record<ActivityType, number> = { app: 0, browser: 0, call: 0, idle: 0, pause: 0 };
     this.dayActivities.rows().forEach((a) => a.type && (t[a.type] += a.durationSec));
@@ -428,7 +533,33 @@ export class PersonPage {
       color: TYPE_COLORS[r.type ?? 'app'],
       title: `${r.label} · ${hm(r.startedAt.toMillis())}–${hm(r.endedAt.toMillis())}`,
     });
-    const eventColor = (t?: string) => (t === 'app_quit' || t === 'signed_out' || t === 'app_killed' ? '#e11d48' : t === 'tracking_paused' ? '#94a3b8' : '#10b981');
+    const eventColor = (t?: string) =>
+      t === 'app_quit' || t === 'signed_out' || t === 'app_killed'
+        ? '#e11d48'
+        : t === 'internet_lost' || t === 'internet_outage'
+          ? '#f59e0b'
+          : t === 'tracking_paused'
+            ? '#94a3b8'
+            : '#10b981';
+    // One segment per minute that had input, on the app/browser records.
+    const activity: Segment[] = [];
+    for (const r of rows) {
+      if ((r.type !== 'app' && r.type !== 'browser') || !r.activeMinutes) continue;
+      const s0 = r.startedAt.toMillis();
+      const e0 = r.endedAt.toMillis();
+      r.activeMinutes.forEach((sec, i) => {
+        if (!sec) return;
+        const from = s0 + i * 60_000;
+        const to = Math.min(from + 60_000, e0);
+        activity.push({
+          id: `${r.id}-${i}`,
+          left: ((from - start) / span) * 100,
+          width: Math.max(((to - from) / span) * 100, 0.1),
+          color: levelColor(sec),
+          title: `${hm(from)} · ${sec} s of input in this minute`,
+        });
+      });
+    }
     const events = this.dayEvents
       .rows()
       .filter((e) => e.startedAt.toMillis() >= start && e.startedAt.toMillis() <= end)
@@ -442,6 +573,7 @@ export class PersonPage {
       start: hm(start),
       end: hm(end),
       events,
+      activity,
       lanes: [
         { name: 'Work', segments: rows.filter((r) => r.type !== 'call').map(seg) },
         { name: 'Calls', segments: rows.filter((r) => r.type === 'call').map(seg) },
@@ -468,13 +600,17 @@ export class PersonPage {
     const base = (r: LogRow) => [r.day, r.startedAt.toDate().toISOString(), r.endedAt.toDate().toISOString(), r.durationSec];
     switch (this.tab()) {
       case 'activities':
-        return downloadCsv(name, ['day', 'start', 'end', 'seconds', 'type', 'label'], rows.map((r) => [...base(r), r.type, r.label]));
+        return downloadCsv(
+          name,
+          ['day', 'start', 'end', 'seconds', 'type', 'label', 'active seconds', 'activity level %'],
+          rows.map((r) => [...base(r), r.type, r.label, r.activeSec ?? '', this.recordLevel(r) ?? '']),
+        );
       case 'application_logs':
         return downloadCsv(name, ['day', 'start', 'end', 'seconds', 'app', 'main window title', 'all window titles', 'exe'], rows.map((r) => [...base(r), r.appName, r.windowTitle, (r.titles ?? []).map((t) => `${t.title} (${t.sec}s)`).join(' | '), r.exePath]));
       case 'browser_logs':
         return downloadCsv(name, ['day', 'start', 'end', 'seconds', 'browser', 'domain', 'main url', 'main page title', 'all pages', 'source'], rows.map((r) => [...base(r), r.browser, r.domain, r.url, r.pageTitle, (r.pages ?? []).map((p) => `${p.title} <${p.url}> (${p.sec}s)`).join(' | '), r.source]));
       case 'calls':
-        return downloadCsv(name, ['day', 'start', 'end', 'seconds', 'provider', 'detected by', 'title'], rows.map((r) => [...base(r), r.provider, r.detectedBy, r.title]));
+        return downloadCsv(name, ['day', 'start', 'end', 'seconds', 'provider', 'detected by', 'title', 'program'], rows.map((r) => [...base(r), r.provider, r.detectedBy, r.title, r.app ?? '']));
       case 'app_events':
         return downloadCsv(name, ['day', 'time', 'event', 'detail', 'time zone'], rows.map((r) => [r.day, r.startedAt.toDate().toISOString(), this.eventLabel(r.type), r.detail, r.tz]));
     }

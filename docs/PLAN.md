@@ -21,6 +21,7 @@ Owner: Fahad. 2C Health API endpoints and tokens: Imran.
 | Idle minutes before logoff | **Discarded** | Session cut back to the last input |
 | Screen capture | **None at all** | Never built |
 | Window titles | **Recorded** (Q14 answer) | Stay on by default as today. Admin per-app exclusion stays. Full URLs stay as today (admin can switch to domain only) |
+| URL default | **Full URLs** (Q19 answer) | `urlMode: 'full'` stays the default; domain-only remains an admin setting |
 | Timer start | **Starts on login** (Q1 answer) | No separate Start press after login; Start is the "resume" after a pause |
 | Stop / Sign Out | **Same action: EOD form, then sign out** (Q2 answer) | |
 | Activity level | **Active seconds per minute** (Q4 answer) | No global keyboard hook |
@@ -49,6 +50,7 @@ Note: once 2C Health login is live (Session 7), passwords belong to 2C Health. "
 ### New admin actions added by this plan
 | Admin action | Session |
 | --- | --- |
+| Activity level on the Person timeline (Input lane, per record) and in Reports + CSVs; microphone calls with program name; Internet outages card on the Person page | S4 ✅ |
 | Settings: logoff warning length, microphone exemption cap, break reasons, activity level on/off | S5 |
 | Session audit tab: logins, logoffs, timeouts, lock/sleep, app killed, internet outages, with device and reason | S5 |
 | Remote "end session" for a user, devices list per user, revoke a device | S5 |
@@ -97,7 +99,7 @@ Status: Done = in v0.2.0 (moves to the new server in S1–S3) · Partial · New.
 | OS-level idle detection (system last-input time) | Must | Done | — |
 | Idle threshold set by admin | Must | Done | — |
 | Warning countdown with "Still here" (60 s) | Must | New | S5 |
-| Call and meeting exemption (microphone in use, capped) | Should | Partial (Zoom/RingCentral windows) | S4 detect, S5 exempt |
+| Call and meeting exemption (microphone in use, capped) | Should | Partial: microphone detection done (S4); exemption not yet | S4 detect ✅, S5 exempt |
 | Idle time discarded back to the last input on logoff | Must | Partial | S5 |
 | Logoff on sleep, lid close, OS lock, user switch | Must | Partial (marks idle) | S5 |
 | Sync before logoff | Must | Partial (on Quit only) | S5 |
@@ -120,10 +122,10 @@ Status: Done = in v0.2.0 (moves to the new server in S1–S3) · Partial · New.
 | Linux / Chrome app | Could | Won't build (Windows only); browser extension exists | — |
 | App and website usage, domain level | Must | Done | — |
 | Page and window titles | Avoid (list) | Done, **kept on by decision**; per-app exclusion kept | — |
-| Activity level (active seconds per minute) | Should | New | S4 |
+| Activity level (active seconds per minute) | Should | Done (S4) | S4 |
 | Idle detection and inactivity alerts | Must | Partial | S5, S10 |
-| Meeting detection by microphone in use | Should | New | S4 |
-| Internet connectivity report | Should | New | S4 |
+| Meeting detection by microphone in use | Should | Done (S4) | S4 |
+| Internet connectivity report | Should | Done (S4): outages on the Person page | S4 |
 | Unusual activity detection | Could | New | S12 |
 | Manual time entry, labelled | Must | New | S8 |
 | Break tracking / leave tracking | Must | Partial (pause) | S5 / S8 |
@@ -156,7 +158,7 @@ Status: Done = in v0.2.0 (moves to the new server in S1–S3) · Partial · New.
 
 ## 6. Sessions
 
-> **Status 10 Dec 2026: the local-storage decision (section 3) is pending with the product owner.** Sessions 1–3 wait for it, and so do Sessions 7–9, which would otherwise be built twice. Interim order: **Session 6 (done) → Session 4 → Session 5**. These are desktop-first: keep backend changes to `packages/shared` types and the desktop queue records, using today's Firebase only where needed, so they carry over to whichever backend is chosen.
+> **Status 10 Dec 2026: the local-storage decision (section 3) is pending with the product owner.** Sessions 1–3 wait for it, and so do Sessions 7–9, which would otherwise be built twice. Interim order: **Session 6 (done) → Session 4 (done) → Session 5**. These are desktop-first: keep backend changes to `packages/shared` types and the desktop queue records, using today's Firebase only where needed, so they carry over to whichever backend is chosen.
 
 Each session ends with tests and typecheck passing, a summary in `docs/SESSION_LOG.md`, and the next session's prompt. Pushing happens only on request (`CLAUDE.md`).
 
@@ -185,18 +187,20 @@ Each session ends with tests and typecheck passing, a summary in `docs/SESSION_L
 - [ ] Production compose with Caddy (HTTPS), nightly encrypted backups, `/updates` for desktop auto-update; server install guide
 - [ ] Desktop 0.3.0 pointed at the server URL
 
-### Session 4: Tracking engine
-- [ ] Activity level (active seconds per minute) on each session; shown on the admin timeline and reports
-- [ ] Microphone-in-use detection → call sessions with `detectedBy: 'microphone'`
-- [ ] Internet connectivity periods → events and an outage view on the person page
-- [ ] Titles and URLs recorded as today; per-app exclusion kept and verified
+### Session 4: Tracking engine ✅
+- [x] Activity level (active seconds per minute) on each session; shown on the admin timeline and reports (`activeSec` + `activeMinutes` on app/browser/call `activities`; `trackers/activitySampler.ts`)
+- [x] Microphone-in-use detection → call sessions with `detectedBy: 'microphone'` (`trackers/microphone.ts`; provider `'other'` + program name for non-Zoom/RingCentral programs)
+- [x] Internet connectivity periods → events and an outage view on the person page (`internet_lost` / `internet_outage` app events; `trackers/connectivity.ts`)
+- [x] Titles and URLs recorded as today (Q19: full URLs); per-app exclusion kept and verified with tests (excluded browsers are no longer read at all)
+- [x] Manual test checklist: [docs/manual-tests/session-4-tracking-engine.md](manual-tests/session-4-tracking-engine.md) (not yet run, see open items)
 
 ### Session 5: Timer, breaks, automatic logoff and session audit
 - [ ] Desktop main window: visible timer (starts on login), **Pause** with reason / **Resume**, **Stop / Sign Out** (EOD hook added in S8). Old dashboard and Settings page removed (self-service view returns in S10)
-- [ ] Idle engine with warning window, Still here, logoff, idle time discarded; immediate logoff on lock/sleep/lid/user switch; mic exemption with cap. Warning window: topmost on every monitor with content protection, built like the S6 reminder windows (`LoginGuard` pattern); logoff hands over to the S6 sign-in guard
+- [ ] Idle engine with warning window, Still here, logoff, idle time discarded; immediate logoff on lock/sleep/lid/user switch; mic exemption with cap (S4 left microphone-only calls out of the idle rules on purpose: `isMicCall` in `sessionManager.ts`; the cap goes there). Warning window: topmost on every monitor with content protection, built like the S6 reminder windows (`LoginGuard` pattern); logoff hands over to the S6 sign-in guard
 - [ ] Flush before every logoff (works offline)
 - [ ] Session events with device; admin "Sessions" tab; employee sees their own
-- [ ] Admin: new settings, remote end session, devices per user, inactivity alert
+- [ ] Admin: new settings, remote end session, devices per user, inactivity alert. "Activity level on/off" must stop the S4 `ActivitySampler` and leave `activeSec` off the records
+- [ ] Session audit tab includes the S4 `internet_lost` / `internet_outage` events
 - [ ] Idle engine tests with a fake clock
 
 ### Session 6: Always-on-top login window and watchdog ✅
@@ -260,15 +264,18 @@ Blocked on Imran: data endpoints, service token, sample responses.
 | Q15 | One company or several clinics (orgs)? | One org; schema keeps `org_id` | S1 |
 | Q16 | Manual time needs admin approval? | Yes | S8 |
 | Q18 | After 2C login: "Add user" = activate a 2C account; "Reset password" removed (done in 2C Health). OK? | Yes | S7 |
-| Q19 | Full URLs or domain only by default? (titles stay on) | Full URLs, as today | S4 |
 
-Answered on 10 Dec 2026: Q0 (local storage → self-hosted PostgreSQL), Q1 (timer starts on login), Q2 (Stop = EOD then sign out), Q4 (active seconds per minute), Q14 (titles recorded), Q17 (watchdog task on personal PCs: yes, with consent and clean uninstall; consent text updated, `CONSENT_VERSION` 2).
+Answered on 10 Dec 2026: Q0 (local storage → self-hosted PostgreSQL), Q1 (timer starts on login), Q2 (Stop = EOD then sign out), Q4 (active seconds per minute), Q14 (titles recorded), Q17 (watchdog task on personal PCs: yes, with consent and clean uninstall; consent text updated, `CONSENT_VERSION` 2). Q19 answered in Session 4: full URLs by default, as today.
 
 ### Follow-ups from finished sessions
+- **Deploy the rules before the S4 desktop build:** run `npm run deploy:rules` before any desktop build with Session 4 goes out. Older rules refuse microphone calls (`provider: 'other'`) and the `internet_lost` / `internet_outage` events. The desktop sync treats a refusal as "already saved" and drops the record, so those records would be lost.
+- **S4 manual tests:** run [the checklist](manual-tests/session-4-tracking-engine.md) on Windows: real Teams/Meet/Zoom calls, Wi-Fi off/on, sleep/wake, proxy. Most important: B6 (a program that crashes during a call must not leave a microphone call open forever).
 - **S6 manual tests:** run [the checklist](manual-tests/session-6-login-window-watchdog.md) on an installed build: multi-monitor, full-screen apps, RDP, Narrator/NVDA, high contrast, non-admin account. Record results in the file.
-- **Rules tests need Java 11+:** `npm run test:rules` could not run in S6 (the dev PC has Java 8, and `firebase` is not installed globally; `npx firebase-tools` needs Java 11+). The S6 rules change (`app_killed` allowed in `app_events`) has a new test case that has not been run yet.
-- **Consent re-acceptance:** `CONSENT_VERSION` went from 1 to 2 in S6 (watchdog sentence), so every employee sees the consent notice once more. S11 bumps it again for the final text.
+- **Rules tests need Java 11+:** `npm run test:rules` could not run in S6 or S4 (the dev PC still has Java 8, and `firebase` is not installed globally; `npx firebase-tools` needs Java 11+). The S6 rules change (`app_killed`) and the S4 rules changes (`provider: 'other'`, `internet_lost`, `internet_outage`) have test cases that have never been run.
+- **Consent re-acceptance:** `CONSENT_VERSION` went from 1 to 2 in S6 (watchdog sentence) and to 3 in S4 (activity level, microphone use, internet drops), so every employee sees the consent notice once more. S11 bumps it again for the final text.
 - **Backend carry-over:** the `app_killed` alert is a Firestore trigger (`onAppEventCreated`) for now; port it to the server ingest path in S2 (alert on `app_events` rows of type `app_killed`).
+- **Backend carry-over (S4):** the S1 schema needs `activities.active_sec` + `active_minutes` (int array), `calls.app` and provider `'other'`, and the two internet event types. S2 daily summaries should add input seconds for app/browser rows; Firebase summaries were left unchanged (Reports compute activity level from raw `activities`). S3: point `CONNECTIVITY_PROBE_URL` (`trackers/internetProbe.ts`) at the server's health URL.
+- **Microphone in Store apps:** Store apps are reported by package name (e.g. `msteams`). Exclusion works with the package name, or with the exe names listed in `PACKAGE_EXES` (`trackers/microphone.ts`, Teams and WhatsApp for now). Add others if admins need them.
 - **Watchdog startup cost:** every 5 minutes the task starts a second copy that exits at once (single-instance lock). If that is noticeable on slow PCs, consider a tiny launcher exe in S11.
 
 ### Dependencies (people)

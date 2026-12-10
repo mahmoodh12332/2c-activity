@@ -42,16 +42,19 @@ service cloud.firestore {
       allow read: if ownsExisting() || isAdmin();
       allow update, delete: if false;
     }
+    // 'other' = a call seen only because another program used the microphone (detectedBy 'microphone').
     match /calls/{id} {
-      allow create: if validNewLog() && request.resource.data.provider in ['zoom', 'ringcentral'];
+      allow create: if validNewLog() && request.resource.data.provider in ['zoom', 'ringcentral', 'other'];
       allow read: if ownsExisting() || isAdmin();
       allow update, delete: if false;
     }
 
-    // Point-in-time events from the desktop app: started, quit, paused, signed out...
+    // Events from the desktop app: started, quit, paused, signed out...
+    // internet_outage is a period (startedAt..endedAt) written when an outage ends.
     match /app_events/{id} {
       allow create: if validNewLog() && request.resource.data.type in
-        ['app_started', 'app_quit', 'signed_in', 'signed_out', 'tracking_paused', 'tracking_resumed', 'consent_accepted', 'app_killed'];
+        ['app_started', 'app_quit', 'signed_in', 'signed_out', 'tracking_paused', 'tracking_resumed', 'consent_accepted', 'app_killed',
+         'internet_lost', 'internet_outage'];
       allow read: if ownsExisting() || isAdmin();
       allow update, delete: if false;
     }

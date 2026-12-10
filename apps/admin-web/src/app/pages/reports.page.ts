@@ -1,6 +1,6 @@
 import { Component, computed, effect, inject, signal } from '@angular/core';
 import { ActivatedRoute, RouterLink } from '@angular/router';
-import { addDays, formatDuration, localDay, timeInZone, zoneLabel, type UserProfile } from '@shared';
+import { activityLevel, addDays, formatDuration, formatLevel, localDay, sumActivity, timeInZone, zoneLabel, type UserProfile } from '@shared';
 import { activeSec, hours, orgSummariesQuery, rangeActivitiesQuery, userRangeLogsQuery, usersQuery, type LogRow, type SummaryRow, type UserRow } from '../core/data';
 import { liveQuery } from '../core/live';
 import { downloadCsv } from '../core/csv';
@@ -19,7 +19,19 @@ interface DayTotals {
   end: number | null;
   apps: Map<string, number>;
   sites: Map<string, number>;
+  /** Activity level inputs: input seconds over measured app/browser seconds (Session 4 records only). */
+  input: Measured;
 }
+
+interface Measured {
+  activeSec: number;
+  trackedSec: number;
+}
+const emptyMeasured = (): Measured => ({ activeSec: 0, trackedSec: 0 });
+const addMeasured = (to: Measured, m: Measured) => {
+  to.activeSec += m.activeSec;
+  to.trackedSec += m.trackedSec;
+};
 
 const emptyTotals = (): Record<Kind, number> => ({ app: 0, browser: 0, call: 0, idle: 0, pause: 0 });
 const addTo = (m: Map<string, number>, k: string, v: number) => m.set(k, (m.get(k) ?? 0) + v);
@@ -81,8 +93,9 @@ const topOf = (m: Map<string, number>, n = 8) => [...m.entries()].sort((a, b) =>
           <p class="text-sm text-slate-500">{{ p.email }} · times in {{ zone(p) }}</p>
           <a [routerLink]="['/people', p.uid]" class="text-sm text-brand-600 hover:underline">Open full timeline →</a>
         </div>
-        <div class="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-6">
+        <div class="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-7">
           <app-stat label="Active" [value]="fmt(personSum().t.app + personSum().t.browser)" />
+          <app-stat label="Activity level" [value]="level(personSum().input)" />
           <app-stat label="Calls" [value]="fmt(personSum().t.call)" />
           <app-stat label="Idle" [value]="fmt(personSum().t.idle)" />
           <app-stat label="Paused" [value]="fmt(personSum().t.pause)" />
@@ -109,6 +122,7 @@ const topOf = (m: Map<string, number>, n = 8) => [...m.entries()].sort((a, b) =>
                   <th class="text-right">Calls</th>
                   <th class="text-right">Idle</th>
                   <th class="text-right">Paused</th>
+                  <th class="text-right" title="Share of active time with keyboard or mouse input">Activity</th>
                   <th>Top app</th>
                   <th>Top website</th>
                 </tr>
@@ -125,6 +139,7 @@ const topOf = (m: Map<string, number>, n = 8) => [...m.entries()].sort((a, b) =>
                     <td class="text-right">{{ fmt(d.t.call) }}</td>
                     <td class="text-right">{{ fmt(d.t.idle) }}</td>
                     <td class="text-right">{{ fmt(d.t.pause) }}</td>
+                    <td class="text-right">{{ level(d.input) }}</td>
                     <td class="max-w-[180px] truncate text-xs text-slate-600">{{ firstKey(d.apps) }}</td>
                     <td class="max-w-[180px] truncate text-xs text-slate-600">{{ firstKey(d.sites) }}</td>
                   </tr>
@@ -210,6 +225,7 @@ const topOf = (m: Map<string, number>, n = 8) => [...m.entries()].sort((a, b) =>
                 <th class="text-right">Calls</th>
                 <th class="text-right">Idle</th>
                 <th class="text-right">Paused</th>
+                <th class="text-right" title="Share of active time with keyboard or mouse input">Activity</th>
                 <th>Top apps</th>
                 <th>Top websites</th>
               </tr>
@@ -225,6 +241,7 @@ const topOf = (m: Map<string, number>, n = 8) => [...m.entries()].sort((a, b) =>
                   <td class="text-right">{{ fmt(t.t.call) }}</td>
                   <td class="text-right">{{ fmt(t.t.idle) }}</td>
                   <td class="text-right">{{ fmt(t.t.pause) }}</td>
+                  <td class="text-right">{{ level(t.input) }}</td>
                   <td class="max-w-[220px] text-xs text-slate-600">{{ topText(t.apps) || '-' }}</td>
                   <td class="max-w-[220px] text-xs text-slate-600">{{ topText(t.sites) || '-' }}</td>
                 </tr>
@@ -283,6 +300,14 @@ export class ReportsPage {
   dayLabel(day: string): string {
     return new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
   }
+  /** Activity level as "64%", or "-" when nothing in the range was measured. */
+  level(m: Measured): string {
+    return formatLevel(activityLevel(m.activeSec, m.trackedSec));
+  }
+  private levelValue(m: Measured): number | string {
+    return activityLevel(m.activeSec, m.trackedSec) ?? '';
+  }
+
   firstKey(m: Map<string, number>): string {
     return topOf(m, 1)[0]?.[0] ?? '-';
   }
@@ -309,13 +334,14 @@ export class ReportsPage {
     const get = (uid: string, day: string) => {
       const key = `${uid}|${day}`;
       let d = m.get(key);
-      if (!d) m.set(key, (d = { uid, day, t: emptyTotals(), start: null, end: null, apps: new Map(), sites: new Map() }));
+      if (!d) m.set(key, (d = { uid, day, t: emptyTotals(), start: null, end: null, apps: new Map(), sites: new Map(), input: emptyMeasured() }));
       return d;
     };
     for (const a of this.acts.rows()) {
       if (!a.type) continue;
       const d = get(a.userId, a.day);
       d.t[a.type] += a.durationSec;
+      addMeasured(d.input, sumActivity([a]));
       const s = a.startedAt?.toMillis?.();
       const e = a.endedAt?.toMillis?.();
       if (s && (d.start === null || s < d.start)) d.start = s;
@@ -337,10 +363,11 @@ export class ReportsPage {
   /* ---------------- Everyone ---------------- */
 
   perUser = computed(() => {
-    const m = new Map<string, { uid: string; t: Record<Kind, number>; days: number; apps: Map<string, number>; sites: Map<string, number> }>();
+    const m = new Map<string, { uid: string; t: Record<Kind, number>; days: number; apps: Map<string, number>; sites: Map<string, number>; input: Measured }>();
     for (const d of this.dayTotals()) {
-      const u = m.get(d.uid) ?? { uid: d.uid, t: emptyTotals(), days: 0, apps: new Map(), sites: new Map() };
+      const u = m.get(d.uid) ?? { uid: d.uid, t: emptyTotals(), days: 0, apps: new Map(), sites: new Map(), input: emptyMeasured() };
       KINDS.forEach((k) => (u.t[k] += d.t[k]));
+      addMeasured(u.input, d.input);
       if (d.t.app + d.t.browser > 0) u.days++;
       d.apps.forEach((v, k) => addTo(u.apps, k, v));
       d.sites.forEach((v, k) => addTo(u.sites, k, v));
@@ -371,12 +398,14 @@ export class ReportsPage {
 
   personSum = computed(() => {
     const t = emptyTotals();
+    const input = emptyMeasured();
     let days = 0;
     for (const d of this.personDays()) {
       KINDS.forEach((k) => (t[k] += d.t[k]));
+      addMeasured(input, d.input);
       if (d.t.app + d.t.browser > 0) days++;
     }
-    return { t, days, avg: days ? (t.app + t.browser) / days : 0 };
+    return { t, days, avg: days ? (t.app + t.browser) / days : 0, input };
   });
 
   personChart = computed(() => {
@@ -429,7 +458,7 @@ export class ReportsPage {
     if (!p) return;
     downloadCsv(
       `${p.displayName.replace(/\s+/g, '_')}-activity-${this.from()}-to-${this.to()}.csv`,
-      ['date', `started (${p.timeZone ?? 'local'})`, `ended (${p.timeZone ?? 'local'})`, 'active hours', 'app hours', 'browser hours', 'call hours', 'idle hours', 'paused hours', 'top apps', 'top websites'],
+      ['date', `started (${p.timeZone ?? 'local'})`, `ended (${p.timeZone ?? 'local'})`, 'active hours', 'app hours', 'browser hours', 'call hours', 'idle hours', 'paused hours', 'top apps', 'top websites', 'activity level %'],
       [...this.personDays()].reverse().map((d) => [
         d.day,
         d.start ? this.time(d.start, p) : '',
@@ -442,6 +471,7 @@ export class ReportsPage {
         hours(d.t.pause),
         this.topText(d.apps),
         this.topText(d.sites),
+        this.levelValue(d.input),
       ]),
     );
   }
@@ -449,7 +479,7 @@ export class ReportsPage {
   exportSummary(): void {
     downloadCsv(
       `activity-summary-${this.from()}-to-${this.to()}.csv`,
-      ['name', 'email', 'days active', 'active hours', 'app hours', 'browser hours', 'call hours', 'idle hours', 'paused hours', 'top apps', 'top websites'],
+      ['name', 'email', 'days active', 'active hours', 'app hours', 'browser hours', 'call hours', 'idle hours', 'paused hours', 'top apps', 'top websites', 'activity level %'],
       this.perUser().map((t) => [
         this.name(t.uid),
         this.byUid().get(t.uid)?.email ?? '',
@@ -462,6 +492,7 @@ export class ReportsPage {
         hours(t.t.pause),
         this.topText(t.apps),
         this.topText(t.sites),
+        this.levelValue(t.input),
       ]),
     );
   }
@@ -469,7 +500,7 @@ export class ReportsPage {
   exportDaily(): void {
     downloadCsv(
       `activity-daily-${this.from()}-to-${this.to()}.csv`,
-      ['day', 'name', 'email', 'started', 'ended', 'active hours', 'app hours', 'browser hours', 'call hours', 'idle hours', 'paused hours'],
+      ['day', 'name', 'email', 'started', 'ended', 'active hours', 'app hours', 'browser hours', 'call hours', 'idle hours', 'paused hours', 'activity level %'],
       [...this.dayTotals()]
         .sort((a, b) => (a.day === b.day ? this.name(a.uid).localeCompare(this.name(b.uid)) : a.day < b.day ? -1 : 1))
         .map((d) => {
@@ -486,6 +517,7 @@ export class ReportsPage {
             hours(d.t.call),
             hours(d.t.idle),
             hours(d.t.pause),
+            this.levelValue(d.input),
           ];
         }),
     );
