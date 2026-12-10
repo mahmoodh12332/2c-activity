@@ -22,8 +22,41 @@ export type AppEventType =
   /** The internet stopped answering (point in time: when the outage started). */
   | 'internet_lost'
   /** A finished outage: startedAt..endedAt; `detail` says how it ended (restored, paused, signed out). */
-  | 'internet_outage';
-export type AlertType = 'went_offline' | 'not_started' | 'app_killed';
+  | 'internet_outage'
+  /** Automatic sign-out after no keyboard/mouse input: startedAt = last input, endedAt = sign-out (that idle time is not counted). */
+  | 'session_timeout'
+  /** Signed out because the screen was locked (Windows also locks when another user signs in). */
+  | 'session_locked'
+  /** Signed out because the PC went to sleep (sleep, hibernate, lid closed). */
+  | 'session_sleep'
+  /** Signed out because Windows was signing out, restarting or shutting down. */
+  | 'session_os_logoff'
+  /** An admin ended the session from the admin panel. */
+  | 'session_ended_remotely'
+  /** An admin removed this computer from the user's account. */
+  | 'device_revoked';
+export type AlertType = 'went_offline' | 'not_started' | 'app_killed' | 'inactive_logoff';
+
+/** Why a tracker session ended (Session 5). Stored as users/{uid}.offlineReason too. */
+export type SessionEndReason = 'signed_out' | 'timeout' | 'locked' | 'sleep' | 'os_logoff' | 'remote' | 'device_revoked';
+
+/** users/{uid}.devices[deviceId]: a computer this user has signed in on (written by the desktop heartbeat). */
+export interface DeviceInfo {
+  /** Windows computer name. */
+  name: string;
+  appVersion?: string;
+  firstSeenAt?: Timestamp;
+  lastSeenAt?: Timestamp;
+}
+
+/** users/{uid}.endSession: an admin asked to end this user's session (Cloud Function only). */
+export interface EndSessionRequest {
+  at: Timestamp;
+  by: string;
+  byEmail?: string;
+  /** null = every computer. */
+  deviceId: string | null;
+}
 
 /** users/{uid} */
 export interface UserProfile {
@@ -42,8 +75,18 @@ export interface UserProfile {
   currentActivity?: string;
   /** IANA time zone of the user's computer, e.g. "Asia/Karachi". */
   timeZone?: string;
-  /** Why the user is offline, when known: "quit" (closed from the tray) or "signed_out". */
+  /** Why the user is offline, when known: "quit", "updating", or a SessionEndReason ("signed_out", "timeout", "locked"...). */
   offlineReason?: string;
+  /** Break reason while paused (Session 5). */
+  pauseReason?: string;
+  /** Computers this user signed in on, by device id (desktop heartbeat). */
+  devices?: Record<string, DeviceInfo>;
+  /** Device the heartbeat came from last. */
+  currentDeviceId?: string;
+  /** Device ids an admin removed: they cannot be used to sign in (Cloud Function only). */
+  revokedDevices?: string[];
+  /** Latest remote "end session" request (Cloud Function only). */
+  endSession?: EndSessionRequest | null;
   createdAt?: Timestamp;
 }
 
@@ -82,6 +125,14 @@ export interface OrgSettings {
   allowQuit: boolean;
   /** Browser extension IDs the desktop app accepts (empty = any extension). */
   allowedExtensionIds: string[];
+  /** Length of the "Still here?" countdown shown at the idle threshold, before the automatic sign-out. */
+  logoffWarningSec: number;
+  /** A call (Zoom, RingCentral, or a program using the microphone) postpones the idle warning, for at most this many minutes after the last input. 0 = calls don't postpone it. */
+  callExemptionMaxMin: number;
+  /** Reasons offered when an employee pauses (Q3). */
+  breakReasons: string[];
+  /** Record the activity level (seconds with keyboard/mouse input). Off = the sampler is stopped and records carry no activeSec. */
+  trackActivityLevel: boolean;
   updatedAt?: Timestamp;
   updatedBy?: string;
 }
@@ -164,6 +215,8 @@ export interface ActivityRecord extends LogBase {
   activeSec?: number;
   /** Active seconds in each minute of the record, from startedAt (0-60; the last minute may be partial). */
   activeMinutes?: number[];
+  /** Pause records: the break reason chosen by the employee. */
+  reason?: string;
 }
 export interface TitleTime {
   title: string;
@@ -203,10 +256,13 @@ export interface CallRecord extends LogBase {
   app?: string;
 }
 
-/** A point-in-time event (startedAt = endedAt, durationSec = 0). */
+/** A point-in-time event (startedAt = endedAt, durationSec = 0), or a period (internet_outage, session_timeout). */
 export interface AppEventRecord extends LogBase {
   type: AppEventType;
   detail: string;
+  /** Computer the event happened on (Session 5): random id kept in the app-data folder, and the Windows computer name. */
+  deviceId?: string;
+  deviceName?: string;
 }
 
 export interface QueueItem {
@@ -221,6 +277,27 @@ export interface QueueItem {
 
 export type TrackerState = 'stopped' | 'active' | 'idle' | 'paused';
 
+/** The desktop timer: time worked and on break today on this computer (Session 5). */
+export interface TimerSnapshot {
+  /** Local day the totals belong to. */
+  day: string;
+  /** Finished work time today, not counting the running stretch. */
+  workedMs: number;
+  breakMs: number;
+  /** What is running now: work (tracking), a break (paused), or nothing (idle or stopped). */
+  mode: 'work' | 'break' | null;
+  /** When the running stretch started (ms); add now - since to the total for `mode`. */
+  since: number | null;
+}
+
+/** The idle warning shown before an automatic sign-out. */
+export interface IdleWarning {
+  /** Last keyboard/mouse input (ms). */
+  lastInputAt: number;
+  /** Sign-out happens at this time (ms) unless there is input or "Still here" is pressed. */
+  endsAt: number;
+}
+
 export interface LiveStatus {
   state: TrackerState;
   /** Label of the open session, e.g. "Visual Studio Code". */
@@ -229,7 +306,13 @@ export interface LiveStatus {
   activeCalls: { provider: CallProvider; detectedBy: CallDetectedBy; since: number; title: string; app?: string }[];
   /** False while the internet is unreachable (tracking keeps going; records wait in the queue). */
   online: boolean;
-  pausedUntil: number | null;
+  /** Break reason while paused. */
+  pauseReason: string | null;
+  /** When the current tracker session started (sign-in), ms. */
+  sessionStartedAt: number | null;
+  timer: TimerSnapshot;
+  /** Set while the "Still here?" countdown is showing. */
+  warning: IdleWarning | null;
   queueSize: number;
   extensionConnected: boolean;
   lastSyncAt: number | null;

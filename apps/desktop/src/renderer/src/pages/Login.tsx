@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { sendPasswordResetEmail, signInWithEmailAndPassword } from 'firebase/auth';
 import { auth } from '@shared/firebase';
+import { signedOutNotice } from '@shared';
 
 /**
  * Sign-in window. While it is shown, main keeps it on top of other windows and
@@ -14,11 +15,16 @@ export default function Login() {
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** Why the last session ended, when it was not the user's own Stop / Sign out (Session 5). */
+  const [notice, setNotice] = useState<string | null>(null);
   const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     document.title = 'Sign in - Activity Monitor Pro';
+    void window.api.getLastLogoff().then((l) => {
+      if (l) setNotice(`${signedOutNotice(l.reason, l.idleMinutes)} (${new Date(l.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`);
+    });
     // When main brings the window forward, put the cursor in the first empty field.
     const onFocus = () => {
       if (document.activeElement && document.activeElement !== document.body) return;
@@ -35,6 +41,7 @@ export default function Login() {
     setInfo(null);
     try {
       await signInWithEmailAndPassword(auth, email.trim(), password);
+      void window.api.clearLogoffNotice();
     } catch (err: unknown) {
       const code = (err as { code?: string }).code ?? '';
       setError(
@@ -79,6 +86,11 @@ export default function Login() {
           </h1>
           <p className="text-sm text-slate-600">Sign in with your company account to start your work timer.</p>
         </div>
+        {notice && (
+          <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+            {notice}
+          </p>
+        )}
         <div>
           <label className="label" htmlFor="email">
             Email

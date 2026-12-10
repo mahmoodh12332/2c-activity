@@ -1,13 +1,17 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, screen, shell, Tray } from 'electron';
 import { join } from 'path';
+import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { hostname, userInfo } from 'os';
-import { formatDuration, mergeSettings, type AppEventType, type LiveStatus, type OrgSettings } from '@shared';
+import { mergeSettings, type AppEventType, type IdleWarning, type LiveStatus, type OrgSettings, type SessionEndReason } from '@shared';
 import { LocalQueue } from './queue';
 import { SessionManager } from './sessionManager';
 import { WindowTracker } from './trackers/windowTracker';
 import { CallDetector } from './trackers/callDetector';
-import { IdleMonitor } from './trackers/idleMonitor';
 import { ActivitySampler } from './trackers/activitySampler';
+import { IdleEngine, MIN_THRESHOLD_SEC, type IdleLogoffReason } from './idleEngine';
+import { WarningGuard, WARNING_SIZE } from './warningGuard';
+import { DayTimer, type SavedTimer } from './dayTimer';
+import { loadDevice } from './device';
 import { ConnectivityMonitor } from './trackers/connectivity';
 import { probeInternet } from './trackers/internetProbe';
 import { startBridge } from './bridge';
@@ -31,13 +35,32 @@ let quitting = false;
 let updateState: UpdateState = { status: 'idle' };
 let installUpdate: (() => void) | null = null;
 let guard: LoginGuard | null = null;
+let warningGuard: WarningGuard | null = null;
 let watchdogEnsured = false;
+/** The last automatic or remote sign-out, shown on the sign-in window. */
+let lastLogoff: { reason: SessionEndReason; at: number; idleMinutes: number } | null = null;
+
+const userData = app.getPath('userData');
+const device = loadDevice(userData);
+const timerFile = join(userData, 'timer.json');
+const timerStore = {
+  load(): SavedTimer | null {
+    try {
+      return existsSync(timerFile) ? (JSON.parse(readFileSync(timerFile, 'utf8')) as SavedTimer) : null;
+    } catch {
+      return null;
+    }
+  },
+  save(t: SavedTimer): void {
+    writeFileSync(timerFile, JSON.stringify(t));
+  },
+};
 
 const queue = new LocalQueue();
-const sessions = new SessionManager(queue);
+const sessions = new SessionManager(queue, new DayTimer(timerStore));
+sessions.setDevice(device);
 const windowTracker = new WindowTracker(sessions);
 const callDetector = new CallDetector(sessions);
-const idleMonitor = new IdleMonitor(sessions);
 const timers = {
   setInterval: (fn: () => void, ms: number) => setInterval(fn, ms),
   clearInterval: (h: unknown) => clearInterval(h as NodeJS.Timeout),
@@ -57,22 +80,46 @@ const connectivity = new ConnectivityMonitor(
   { ...timers, probe: probeInternet },
 );
 
+/** The one idle engine: warning, "Still here", automatic sign-out, lock and sleep (Session 5). */
+const idleEngine = new IdleEngine(
+  {
+    ...timers,
+    getIdleSeconds: () => powerMonitor.getSystemIdleTime(),
+    settings: () => sessions.currentSettings,
+    trackerState: () => sessions.trackerState,
+    hasCall: () => sessions.hasCall,
+  },
+  {
+    onIdle: (at) => sessions.onIdleChange(true, at),
+    onActive: () => sessions.onIdleChange(false, Date.now()),
+    onInputIdle: (sec) => sessions.setInputIdleSeconds(sec),
+    onWarning: (w) => showWarning(w),
+    onLogoff: (reason, info) => endSession(reason, info),
+  },
+);
+
 /** Start or stop every tracker together (sign-in / sign-out / quit). */
 function startTrackers(): void {
   windowTracker.start();
   callDetector.start();
-  idleMonitor.start();
-  activitySampler.start();
+  idleEngine.start();
+  applySamplerSetting();
   connectivity.start();
 }
 function stopTrackers(): void {
   windowTracker.stop();
   callDetector.stop();
-  idleMonitor.stop();
+  idleEngine.stop();
   activitySampler.stop();
   connectivity.stop();
+  warningGuard?.hide();
 }
-const runState = new RunState(app.getPath('userData'));
+/** "Activity level" off in the admin settings: the sampler does not run at all. */
+function applySamplerSetting(): void {
+  if (sessions.isRunning && sessions.currentSettings.trackActivityLevel !== false) activitySampler.start();
+  else activitySampler.stop();
+}
+const runState = new RunState(userData);
 
 /* ------------------------------ single instance ------------------------------ */
 
@@ -113,10 +160,15 @@ function boot(): void {
   }
   registerIpc();
   powerMonitor.on('resume', () => connectivity.onWake());
+  // Lock (also when another Windows user signs in) and sleep end the session at once.
+  powerMonitor.on('lock-screen', () => idleEngine.onLock());
+  powerMonitor.on('suspend', () => idleEngine.onSleep());
   startBridge(sessions, callDetector);
   createWindow();
   createGuard();
+  createWarningGuard();
   createTray();
+  console.info(`[device] ${device.name} (${device.id})`);
   if (!isDev) {
     installUpdate = setupAutoUpdate((state) => {
       updateState = state;
@@ -133,7 +185,7 @@ function boot(): void {
     updateTray(status);
     if (status.state !== lastState) {
       lastState = status.state;
-      console.info(`[tracking] ${status.state}${status.state === 'paused' && status.pausedUntil ? ` until ${new Date(status.pausedUntil).toLocaleTimeString()}` : ''}`);
+      console.info(`[tracking] ${status.state}${status.state === 'paused' && status.pauseReason ? ` (${status.pauseReason})` : ''}`);
     }
   });
   setInterval(() => {
@@ -152,11 +204,12 @@ function boot(): void {
 /* ------------------------------ window ------------------------------ */
 
 function createWindow(): void {
+  // Session 5: a small timer window (timer, Pause / Resume, Stop / Sign out).
   mainWindow = new BrowserWindow({
-    width: 1100,
-    height: 760,
-    minWidth: 900,
-    minHeight: 620,
+    width: 440,
+    height: 640,
+    minWidth: 400,
+    minHeight: 560,
     show: false,
     title: 'Activity Monitor Pro',
     icon: resource('icon.png'),
@@ -176,8 +229,12 @@ function createWindow(): void {
     if (!startHidden && !guard?.active) mainWindow?.show();
   });
 
-  // Windows is logging off, restarting or shutting down: not tampering.
-  mainWindow.on('session-end', () => runState.markClean('os_shutdown'));
+  // Windows is logging off, restarting or shutting down: not tampering. End the tracker
+  // session too, saving the queue to disk before Windows closes the app.
+  mainWindow.on('session-end', () => {
+    runState.markClean('os_shutdown');
+    if (sessions.isRunning) endSession('os_logoff');
+  });
 
   // Closing the window hides it to the tray; tracking keeps running.
   mainWindow.on('close', (e) => {
@@ -279,6 +336,115 @@ function applyGate(state: GateState): void {
   }
 }
 
+/* ------------------------------ idle warning ------------------------------ */
+
+/** Small topmost "Still here?" window for one monitor (built like the reminder windows). */
+function createWarningWindow(d: GuardDisplay): BrowserWindow {
+  const w = new BrowserWindow({
+    ...WARNING_SIZE,
+    x: d.workArea.x,
+    y: d.workArea.y,
+    show: false,
+    frame: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    closable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    title: 'Are you still there? - Activity Monitor Pro',
+    icon: resource('icon.png'),
+    backgroundColor: '#ffffff',
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+  w.setMenu(null);
+  if (isDev && process.env.ELECTRON_RENDERER_URL) {
+    void w.loadURL(`${process.env.ELECTRON_RENDERER_URL}#/warning`);
+  } else {
+    void w.loadFile(join(__dirname, '../renderer/index.html'), { hash: '/warning' });
+  }
+  return w;
+}
+
+function createWarningGuard(): void {
+  warningGuard = new WarningGuard({
+    getDisplays: displays,
+    cursorDisplayId: () => screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id,
+    createWindow: createWarningWindow,
+    setInterval: (fn, ms) => setInterval(fn, ms),
+    clearInterval: (h) => clearInterval(h as NodeJS.Timeout),
+  });
+  const changed = () => warningGuard?.onDisplaysChanged();
+  screen.on('display-added', changed);
+  screen.on('display-removed', changed);
+  screen.on('display-metrics-changed', changed);
+}
+
+function showWarning(w: IdleWarning | null): void {
+  sessions.setWarning(w);
+  for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send('warning:state', w);
+  if (w) {
+    console.info(`[idle] no input since ${new Date(w.lastInputAt).toLocaleTimeString()}; warning until ${new Date(w.endsAt).toLocaleTimeString()}`);
+    warningGuard?.show();
+  } else {
+    warningGuard?.hide();
+  }
+}
+
+/* ------------------------------ end of session ------------------------------ */
+
+const clockTime = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+function endDetail(reason: SessionEndReason, settings: OrgSettings, lastInputAt?: number): string {
+  switch (reason) {
+    case 'timeout':
+      return `No keyboard or mouse input since ${lastInputAt ? clockTime(lastInputAt) : 'earlier'}; signed out after the ${settings.logoffWarningSec}-second warning. The idle time was not counted.`;
+    case 'locked':
+      return 'The screen was locked (Windows also locks when another user signs in).';
+    case 'sleep':
+      return 'The computer went to sleep.';
+    case 'os_logoff':
+      return 'Windows was signing out, restarting or shutting down.';
+    case 'remote':
+      return 'An administrator ended the session from the admin panel.';
+    case 'device_revoked':
+      return 'An administrator removed this computer from the account.';
+    default:
+      return 'Stop / Sign out pressed.';
+  }
+}
+
+/**
+ * End the tracker session (every kind of sign-out). Works offline: the open records
+ * are closed into the encrypted queue and the queue is written to disk at once. The
+ * renderer then uploads what it can, marks the user offline and signs out, and the
+ * S6 sign-in guard takes over.
+ */
+function endSession(reason: SessionEndReason | IdleLogoffReason, info?: { lastInputAt: number }): void {
+  const settings = sessions.currentSettings;
+  const wasRunning = sessions.isRunning;
+  stopTrackers();
+  if (wasRunning) sessions.endSession(reason, endDetail(reason, settings, info?.lastInputAt));
+  runState.setUid(null);
+  queue.releaseAll();
+  try {
+    queue.saveSync();
+  } catch (err) {
+    console.warn('[session] could not save the queue', err);
+  }
+  lastLogoff = reason === 'signed_out' ? null : { reason, at: Date.now(), idleMinutes: Math.round(Math.max(MIN_THRESHOLD_SEC, settings.idleThresholdSec) / 60) };
+  console.info(`[session] ended: ${reason}${wasRunning ? '' : ' (tracking was not running)'}`);
+  mainWindow?.webContents.send('session:ended', reason);
+}
+
 /** Create or refresh the watchdog task (installed app on Windows, after consent). */
 function ensureWatchdogTask(): void {
   if (isDev || process.platform !== 'win32' || watchdogEnsured) return;
@@ -319,9 +485,7 @@ function updateTray(status: LiveStatus): void {
     stopped: 'Not tracking (sign in)',
     active: 'Tracking',
     idle: 'Idle',
-    paused: status.pausedUntil
-      ? `Paused - resumes in ${formatDuration((status.pausedUntil - Date.now()) / 1000)}`
-      : 'Paused',
+    paused: status.pauseReason ? `Paused: ${status.pauseReason}` : 'Paused',
   }[status.state];
 
   tray.setImage(trayIcon(paused || !running));
@@ -330,18 +494,13 @@ function updateTray(status: LiveStatus): void {
     Menu.buildFromTemplate([
       { label: stateLabel, enabled: false },
       { type: 'separator' },
-      { label: running ? 'Open dashboard' : 'Sign in', click: () => showWindow() },
+      { label: running ? 'Open timer' : 'Sign in', click: () => showWindow() },
       paused
-        ? { label: 'Resume tracking', click: () => sessions.resume() }
+        ? { label: 'Resume', click: () => sessions.resume() }
         : {
-            label: 'Pause tracking',
+            label: 'Pause',
             enabled: running,
-            submenu: [
-              { label: 'For 15 minutes', click: () => sessions.pause(15) },
-              { label: 'For 30 minutes', click: () => sessions.pause(30) },
-              { label: 'For 1 hour', click: () => sessions.pause(60) },
-              { label: 'Until I resume', click: () => sessions.pause(null) },
-            ],
+            submenu: sessions.currentSettings.breakReasons.map((reason) => ({ label: reason, click: () => sessions.pause(reason) })),
           },
       ...(updateState.status === 'ready'
         ? [{ type: 'separator' as const }, { label: `Restart to update (v${updateState.version})`, click: () => restartToUpdate() }]
@@ -366,18 +525,34 @@ function registerIpc(): void {
     return sessions.getStatus();
   });
 
-  ipcMain.handle('tracking:stop', (_e, reason?: 'signed_out') => {
+  // Signed out without a reason (the Firebase session ended): stop quietly.
+  ipcMain.handle('tracking:stop', () => {
     stopTrackers();
-    sessions.stop(reason);
+    sessions.stop();
     runState.setUid(null);
     queue.releaseAll();
     return sessions.getStatus();
   });
 
+  // Stop / Sign out, or a remote end / revoked device seen by the renderer.
+  ipcMain.handle('session:end', (_e, reason: SessionEndReason) => {
+    if (!['signed_out', 'remote', 'device_revoked'].includes(reason)) return sessions.getStatus();
+    endSession(reason);
+    return sessions.getStatus();
+  });
+  ipcMain.handle('session:lastLogoff', () => lastLogoff);
+  ipcMain.handle('session:clearNotice', () => {
+    lastLogoff = null;
+  });
+
+  ipcMain.handle('warning:get', () => sessions.getStatus().warning);
+  ipcMain.handle('warning:stillHere', () => idleEngine.stillHere());
+
   ipcMain.handle('settings:update', (_e, settings: OrgSettings) => {
     const merged = mergeSettings(settings);
     applyLaunchPolicy(merged);
     sessions.updateSettings(merged);
+    applySamplerSetting();
     updateTray(sessions.getStatus());
   });
 
@@ -393,7 +568,7 @@ function registerIpc(): void {
   ipcMain.handle('update:get', () => updateState);
   ipcMain.handle('update:install', () => restartToUpdate());
 
-  ipcMain.handle('tracking:pause', (_e, minutes: number | null) => sessions.pause(minutes));
+  ipcMain.handle('tracking:pause', (_e, reason: string) => sessions.pause(String(reason ?? '')));
   ipcMain.handle('tracking:resume', () => sessions.resume());
 
   ipcMain.handle('queue:take', (_e, uid: string, max: number) => queue.take(uid, Math.min(max, 500)));
@@ -409,12 +584,7 @@ function registerIpc(): void {
     sessions.emitStatus();
   });
 
-  ipcMain.handle('app:info', () => ({ version: app.getVersion(), platform: process.platform }));
-  ipcMain.handle('app:getLaunchAtLogin', () => app.getLoginItemSettings().openAtLogin);
-  ipcMain.handle('app:setLaunchAtLogin', (_e, enabled: boolean) => {
-    app.setLoginItemSettings({ openAtLogin: enabled, args: ['--hidden'] });
-    return app.getLoginItemSettings().openAtLogin;
-  });
+  ipcMain.handle('app:info', () => ({ version: app.getVersion(), platform: process.platform, deviceId: device.id, deviceName: device.name }));
 }
 
 /** Company policy: keep "start with Windows" on when the admin enforces it (installed app only). */

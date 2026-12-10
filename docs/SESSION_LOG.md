@@ -197,3 +197,70 @@ arrived, otherwise ask me). Do not push unless I ask.
 ```
 
 **Pushed** yes (commit "Add activity level, mic calls and outage tracking (Session 4)")
+
+## Session 5: Timer, breaks, automatic logoff and session audit (2026-12-10)
+
+**Before starting:** git was clean and in sync with `origin/main`; nothing was waiting to be pushed. Confirmed with the user, all as the proposed defaults: Q3 (break reasons Break, Lunch, Meeting (offline), Other; admin-editable), Q5 (track outside work hours, marked "after hours" in reports), Q13 (60 s warning, 120 min call cap). Storage: the user approved doing this **without a new Firebase collection**: session events go in `app_events`, devices are a map on `users/{uid}`, and only Cloud Functions write the remote end-session request and the revoked-computers list. The local-storage decision is still pending, so the work stayed desktop-first.
+
+### What was built
+- **Timer window (replaces the dashboard and the Settings page):** a small window with "Worked today" (time signed in and not idle or paused, on this computer; it continues after a sign-out the same day, starts from zero at midnight and for another user), "Signed in at …", break total, what is being tracked, **Pause…** (pick a break reason; the pause lasts until **Resume**), and **Stop / Sign out** with a confirmation (the EOD form is added here in S8). It also has "My sessions today" (the employee's own sign-ins, sign-outs, pauses and outages), upload status, version and log files. The tray menu offers the break reasons too. Timed pauses (15/30/60 min) are gone. Code: `renderer/src/pages/Timer.tsx`, `main/dayTimer.ts`.
+- **Idle engine (one engine for idle, warning and sign-out):** polls Windows idle time every second. At the admin idle time it marks the session idle from the last input and shows the "Are you still there?" warning with a countdown. Any input or **Still here** ends the warning; the idle stretch stays recorded as idle and is not counted as work. When the countdown ends, the session is signed out and the idle time is discarded (no idle record; the session is cut back to the last input). A call (Zoom, RingCentral, or any program using the microphone) postpones the warning for up to the admin cap after the last input, and that time counts as work. Locking the screen (also what Windows does on a user switch) and sleep sign out at once, even while paused. Nothing happens while paused otherwise. Code: `main/idleEngine.ts` (replaces `trackers/idleMonitor.ts`).
+- **Warning window:** a small frameless window on top of every monitor, hidden from screen capture, re-asserted every 3 s, following monitors being plugged in or removed. It is built like the S6 reminder windows. The window under the mouse gets focus so Enter answers; screen readers hear the countdown at 60/30/10 s. The page loads without Firebase. Code: `main/warningGuard.ts`, `renderer/src/Warning.tsx`.
+- **Every sign-out goes one way, and works offline:** Stop / Sign out, timeout, lock, sleep, Windows shutting down, admin end-session and removed computer all go through `endSession` in main. Open records are closed into the encrypted queue and the queue is written to disk at once (synchronously, so sleep and shutdown don't lose it). The renderer then uploads for up to 8 s, marks the user offline with the reason, and signs out; the S6 sign-in guard takes over. The sign-in window explains automatic and remote sign-outs ("You were signed out after 5 minutes without keyboard or mouse input…").
+- **Session events with the computer:** every `app_events` row now has `deviceId` (random, kept in the app-data folder; `main/device.ts`) and `deviceName` (Windows computer name). New event types: `session_timeout` (a period from the last input to the sign-out, so admins see how much idle time was discarded), `session_locked`, `session_sleep`, `session_os_logoff`, `session_ended_remotely`, `device_revoked`. Labels and filter groups are shared in `packages/shared/src/sessions.ts`.
+- **Admin Sessions page (new):** sign-ins, sign-outs with their reason, app closed / killed and the S4 internet lost / outage events, for a date range. It has filters for person, kind and computer, counts, employee or admin time zone, and CSV export.
+- **Admin Person page:** **End session** (every computer) and a **Computers** card (last seen, first seen, app version) with **End session here**, **Remove** and **Allow again**. A removed computer signs out at once and can't be used to sign in until allowed again. The App events tab and CSV show the computer. Remote actions are Cloud Functions (`endUserSession`, `setDeviceRevoked`) and are written to the audit log.
+- **Admin Settings:** activity level on/off (off stops the activity sampler and leaves `activeSec` off records), warning length (15–300 s), how long calls postpone sign-out (0–480 min), break reasons. Team page shows "On a break: Lunch" and the sign-out reason. Users page shows each person's number of computers. Alerts: new **Signed out for inactivity** alert (work hours only), from the existing `onAppEventCreated` trigger.
+- **Reports (Q5):** "After hours" stat for one person, a column in both tables, and an "after hours (h)" column at the end of all three CSVs. It counts app and browser time outside the work hours in Settings (`afterHoursSec` in `packages/shared/src/sessions.ts`).
+- **Firestore:** rules accept the six new event types and stop users from changing `endSession` or `revokedDevices` on their own profile. A new `app_events (userId, day)` index serves the Sessions page. Rules test cases were added. No new collections.
+- **Consent text:** now says the timer starts at sign-in, explains the "Still here?" warning and automatic sign-out (and that the computer itself is never locked), and says the computer name is recorded. `CONSENT_VERSION` raised from 3 to 4.
+- **Manual test checklist:** `docs/manual-tests/session-5-timer-idle-logoff.md` (timer, warning and timeout, calls with the cap, lock/sleep/user switch, offline sign-out, admin pages).
+
+### Results
+- `npm test`: pass (118 tests, 38 of them new: 13 idle engine with a fake clock, 9 Session 5 session manager, 4 warning window, 2 device id, 8 shared session/after-hours helpers, 2 alert texts; 2 Session 4 tests removed because their behaviour changed on purpose).
+- `npm run typecheck`: pass (desktop, admin web, functions).
+- `npm run test:rules`: **not run.** `firestore.rules` changed, but `firebase` is not installed and this PC still has Java 8 (the emulator needs Java 11+). The S4, S5 and S6 rules cases have never been run.
+- `npm run build:desktop`: builds; the warning window loads a 2.7 kB chunk without Firebase.
+- Nothing was tried on real hardware (lock, sleep, multi-monitor, calls): see the manual checklist.
+
+### Differences from the plan
+- **The call cap applies to every call, and lives in the idle engine:** the plan put the cap on microphone calls in `sessionManager.ts` (`isMicCall`). Zoom and RingCentral windows used to keep a session out of idle forever, so a meeting window left open would never sign anyone out. Now one rule covers all calls (default 120 min after the last input), and `isMicCall` is gone.
+- **"Still here" keeps the idle stretch as idle:** the plan says idle time is discarded at logoff. That is done. When the person answers the warning instead, the minutes without input stay recorded as idle (as before) and are not counted on the timer.
+- **User switch shows as "screen locked":** Windows locks the session before switching users and Electron gives no separate event, so user switches are recorded as `session_locked`. Lid close counts as sleep or lock, depending on the Windows power settings.
+- **No timed pauses:** the old 15/30/60-minute pause options were replaced by "pause with a reason until Resume" (Q3).
+- **Desktop "start with Windows" switch removed** together with the Settings page: the admin setting (on by default) enforces it.
+- **Inactivity alert = "signed out for inactivity" during work hours.** Broader inactivity alerts in work hours stay in S10.
+- **Consent changed now (version 4):** the computer name is newly recorded and employees must be told about automatic sign-out. Everyone sees the notice once more.
+- **Extra: computers count on the Users page**, and "removed computer" includes **Allow again**.
+
+### Still open (added to PLAN.md)
+- **Deploy before the S5 desktop build goes out:** `npm run deploy:rules` (event types, protected fields, new index) and `npm run deploy:functions` (end session, remove computer, inactivity alert). Older rules refuse the new sign-out events and the sync would drop them.
+- Run the S5 manual checklist on Windows (with S4 and S6): planned as **Session T**.
+- Install Java 11+ and the Firebase CLI so the rules tests (S4, S5, S6 cases) can run.
+- Records of a signed-out user wait in the queue until that user signs in again on that PC; S3 could upload them with a device token.
+- Backend carry-over: device fields and new event types (or a `session_events` table), a `devices` table, end-session requests, the `inactive_logoff` alert on ingest, after-hours seconds in summaries.
+- Remove the now-unused `recharts` dependency from the desktop app.
+- Next session: the 2C login API has not arrived and the storage decision is pending, so the user chose a hardware test and deployment session (Session T) over Session 7.
+
+### Next session prompt
+```
+Run Session T from docs/PLAN.md (Hardware tests and deployment).
+Follow CLAUDE.md: first read docs/PLAN.md and docs/SESSION_LOG.md, run git fetch
+and git status, and tell me if anything is waiting to be pushed.
+The local-storage decision and the 2C login API are still pending, so stay
+inside the S4-S6 scope: no new features and no new Firebase collections.
+1. Help me install Java 11+ and the Firebase CLI, then run npm run test:rules
+   and fix any failing rules or test cases (S4, S5 and S6 cases have never run).
+2. Walk me through deploying the rules, indexes and Cloud Functions to
+   desktop-activity (npm run deploy:rules, npm run deploy:functions); confirm
+   with me before each deploy.
+3. Build the installer (npm run dist:desktop) and guide me through the manual
+   checklists in docs/manual-tests/ (session-6, session-4, session-5) on real
+   Windows PCs; record each result in the files and fix what fails.
+At the end: run tests and typecheck (and test:rules), show the session summary,
+record it in docs/SESSION_LOG.md, update docs/PLAN.md, and give me the next
+session's prompt (Session 7 if the 2C login API has arrived, Session 1 if the
+storage decision has arrived, otherwise ask me). Do not push unless I ask.
+```
+
+**Pushed** no

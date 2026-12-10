@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AppEventType, LiveStatus, OrgSettings, QueueItem } from '@shared';
+import type { AppEventType, IdleWarning, LiveStatus, OrgSettings, QueueItem, SessionEndReason } from '@shared';
 
 type UpdateState = { status: 'idle' | 'checking' | 'downloading' | 'ready' | 'error'; version?: string; error?: string };
 
@@ -13,11 +13,33 @@ const api = {
   },
   startTracking: (uid: string, settings: OrgSettings): Promise<LiveStatus> =>
     ipcRenderer.invoke('tracking:start', uid, settings),
-  stopTracking: (reason?: 'signed_out'): Promise<LiveStatus> => ipcRenderer.invoke('tracking:stop', reason),
+  /** Stop quietly (the Firebase session ended). */
+  stopTracking: (): Promise<LiveStatus> => ipcRenderer.invoke('tracking:stop'),
+  /** End the tracker session: Stop / Sign out, or a remote end / revoked device. Main answers with "session:ended". */
+  endSession: (reason: Extract<SessionEndReason, 'signed_out' | 'remote' | 'device_revoked'>): Promise<LiveStatus> => ipcRenderer.invoke('session:end', reason),
+  /** Main ended the session (any reason): upload, mark offline, sign out. */
+  onSessionEnded: (cb: (reason: SessionEndReason) => void): (() => void) => {
+    const listener = (_e: unknown, reason: SessionEndReason) => cb(reason);
+    ipcRenderer.on('session:ended', listener);
+    return () => ipcRenderer.removeListener('session:ended', listener);
+  },
+  /** The last automatic or remote sign-out, for the notice on the sign-in window. */
+  getLastLogoff: (): Promise<{ reason: SessionEndReason; at: number; idleMinutes: number } | null> => ipcRenderer.invoke('session:lastLogoff'),
+  clearLogoffNotice: (): Promise<void> => ipcRenderer.invoke('session:clearNotice'),
   recordEvent: (type: AppEventType, detail: string): Promise<void> => ipcRenderer.invoke('event:record', type, detail),
   updateSettings: (settings: OrgSettings): Promise<void> => ipcRenderer.invoke('settings:update', settings),
-  pause: (minutes: number | null): Promise<void> => ipcRenderer.invoke('tracking:pause', minutes),
+  /** Pause with a break reason, until resumed. */
+  pause: (reason: string): Promise<void> => ipcRenderer.invoke('tracking:pause', reason),
   resume: (): Promise<void> => ipcRenderer.invoke('tracking:resume'),
+
+  /** The "Still here?" warning (warning windows and the timer window). */
+  getWarning: (): Promise<IdleWarning | null> => ipcRenderer.invoke('warning:get'),
+  onWarning: (cb: (w: IdleWarning | null) => void): (() => void) => {
+    const listener = (_e: unknown, w: IdleWarning | null) => cb(w);
+    ipcRenderer.on('warning:state', listener);
+    return () => ipcRenderer.removeListener('warning:state', listener);
+  },
+  stillHere: (): Promise<void> => ipcRenderer.invoke('warning:stillHere'),
 
   queueTake: (uid: string, max: number): Promise<QueueItem[]> => ipcRenderer.invoke('queue:take', uid, max),
   queueAck: (ids: string[]): Promise<void> => ipcRenderer.invoke('queue:ack', ids),
@@ -29,9 +51,7 @@ const api = {
   },
   reportSync: (ok: boolean, error: string | null): Promise<void> => ipcRenderer.invoke('sync:report', ok, error),
 
-  getAppInfo: (): Promise<{ version: string; platform: string }> => ipcRenderer.invoke('app:info'),
-  getLaunchAtLogin: (): Promise<boolean> => ipcRenderer.invoke('app:getLaunchAtLogin'),
-  setLaunchAtLogin: (enabled: boolean): Promise<boolean> => ipcRenderer.invoke('app:setLaunchAtLogin', enabled),
+  getAppInfo: (): Promise<{ version: string; platform: string; deviceId: string; deviceName: string }> => ipcRenderer.invoke('app:info'),
   openLogs: (): Promise<string> => ipcRenderer.invoke('app:openLogs'),
 
   getUpdate: (): Promise<UpdateState> => ipcRenderer.invoke('update:get'),

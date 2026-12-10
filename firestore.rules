@@ -51,10 +51,13 @@ service cloud.firestore {
 
     // Events from the desktop app: started, quit, paused, signed out...
     // internet_outage is a period (startedAt..endedAt) written when an outage ends.
+    // Session 5: session_* are the automatic and admin sign-outs (session_timeout is a
+    // period from the last input to the sign-out); events carry deviceId / deviceName.
     match /app_events/{id} {
       allow create: if validNewLog() && request.resource.data.type in
         ['app_started', 'app_quit', 'signed_in', 'signed_out', 'tracking_paused', 'tracking_resumed', 'consent_accepted', 'app_killed',
-         'internet_lost', 'internet_outage'];
+         'internet_lost', 'internet_outage',
+         'session_timeout', 'session_locked', 'session_sleep', 'session_os_logoff', 'session_ended_remotely', 'device_revoked'];
       allow read: if ownsExisting() || isAdmin();
       allow update, delete: if false;
     }
@@ -90,11 +93,14 @@ service cloud.firestore {
       // A user may create their own profile on first login, always as an employee.
       allow create: if signedIn() && request.auth.uid == uid
         && request.resource.data.role == 'employee'
-        && request.resource.data.orgId == orgId();
-      // A user may update status/heartbeat/consent fields, never role or org.
+        && request.resource.data.orgId == orgId()
+        && !request.resource.data.keys().hasAny(['endSession', 'revokedDevices']);
+      // A user may update status/heartbeat/consent/devices fields, never role or org,
+      // and never the admin-only remote end-session request or revoked-devices list
+      // (written by the endUserSession / setDeviceRevoked Cloud Functions).
       allow update: if signedIn() && request.auth.uid == uid
         && !request.resource.data.diff(resource.data).affectedKeys()
-             .hasAny(['role', 'orgId', 'email', 'disabled']);
+             .hasAny(['role', 'orgId', 'email', 'disabled', 'endSession', 'revokedDevices']);
       // Admins manage users through callable Cloud Functions.
       allow delete: if false;
     }

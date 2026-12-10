@@ -1,5 +1,5 @@
 import { app, safeStorage } from 'electron';
-import { promises as fs, existsSync, readFileSync } from 'fs';
+import { promises as fs, existsSync, readFileSync, renameSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import type { QueueItem } from '@shared';
 
@@ -81,11 +81,23 @@ export class LocalQueue {
     }, 1000);
   }
 
-  async saveNow(): Promise<void> {
+  private encoded(): Buffer {
     const json = JSON.stringify(this.items);
-    const data = safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(json) : Buffer.from(json, 'utf8');
+    return safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(json) : Buffer.from(json, 'utf8');
+  }
+
+  async saveNow(): Promise<void> {
     const tmp = `${this.file}.tmp`;
-    await fs.writeFile(tmp, data);
+    await fs.writeFile(tmp, this.encoded());
     await fs.rename(tmp, this.file);
+  }
+
+  /** Save at once, blocking: used when Windows is about to sleep or shut down. */
+  saveSync(): void {
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    const tmp = `${this.file}.tmp`;
+    writeFileSync(tmp, this.encoded());
+    renameSync(tmp, this.file);
   }
 }

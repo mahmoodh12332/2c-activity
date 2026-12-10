@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appKilledMessage, isWithinWorkHours, minutesSinceStart, summaryKey, workDayKey, type WorkHours } from './logic';
+import { appKilledMessage, inactiveLogoffMessage, isWithinWorkHours, minutesSinceStart, offlineReasonText, summaryKey, workDayKey, type WorkHours } from './logic';
 
 const wh: WorkHours = { start: '09:00', end: '18:00', days: [1, 2, 3, 4, 5], timeZone: 'Asia/Karachi' };
 // Monday 7 Dec 2026. Karachi is UTC+5.
@@ -41,5 +41,21 @@ describe('appKilledMessage', () => {
     expect(msg).toBe("Sara's app was closed unexpectedly around 14:05. Not running for about 6 min; restarted by the watchdog.");
     expect(appKilledMessage('Sara', '', at(9, 0), 'Asia/Karachi')).toBe("Sara's app was closed unexpectedly around 09:00.");
     expect(appKilledMessage('Sara', 'x'.repeat(500), at(9, 0), 'Asia/Karachi').length).toBeLessThan(370);
+  });
+});
+
+describe('Session 5 alert texts', () => {
+  it('describes an automatic sign-out in the work-hours zone', () => {
+    const last = Date.UTC(2026, 11, 7, 6, 0, 0); // 11:00 Karachi
+    const out = last + 6 * 60_000;
+    expect(inactiveLogoffMessage('Ayesha', last, out, 'Asia/Karachi')).toBe(
+      'Ayesha was signed out for inactivity at 11:06: no keyboard or mouse input for 6 min (since 11:00).',
+    );
+  });
+
+  it('explains each offline reason', () => {
+    expect(offlineReasonText('timeout')).toBe('was signed out for inactivity');
+    expect(offlineReasonText('locked')).toContain('locked');
+    expect(offlineReasonText(undefined)).toContain('stopped reporting');
   });
 });

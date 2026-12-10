@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import {
   BROWSER_PROCESSES,
   DEFAULT_SETTINGS,
+  END_EVENT,
   currentTimeZone,
   domainOf,
   localDay,
@@ -16,13 +17,17 @@ import {
   type CallDetectedBy,
   type CallProvider,
   type CallRecord,
+  type IdleWarning,
   type LiveStatus,
   type OrgSettings,
   type QueueItem,
+  type SessionEndReason,
   type TrackerState,
   type UrlSource,
 } from '@shared';
 import type { LocalQueue } from './queue';
+import { DayTimer } from './dayTimer';
+import type { DeviceIdentity } from './device';
 
 /** What the window tracker sees every poll. */
 export interface WindowSnapshot {
@@ -71,6 +76,8 @@ interface Target {
 
 interface OpenSession extends Omit<Target, 'part'> {
   startedAt: number;
+  /** Pause sessions: the break reason. */
+  reason?: string;
   parts?: Map<string, Part>;
   partKey?: string;
   partSince?: number;
@@ -88,9 +95,6 @@ const MAX_TITLES = 10;
 const MAX_PAGES = 15;
 /** Firestore rules cap durationSec at one day. */
 const MAX_EVENT_SEC = 86_400;
-
-/** Microphone-only calls are recorded but don't stop idle yet (the capped exemption is Session 5). */
-const isMicCall = (c?: ActiveCall) => c?.detectedBy === 'microphone';
 
 function callLabel(c: ActiveCall): string {
   if (c.provider === 'zoom') return 'Zoom call';
@@ -127,9 +131,16 @@ export class SessionManager extends EventEmitter {
 
   private lastWindow: WindowSnapshot | null = null;
   private tabs = new Map<string, TabInfo>();
-  private pausedUntil: number | null = null;
-  private resumeTimer: NodeJS.Timeout | null = null;
+  private pauseReason: string | null = null;
   private tickTimer: NodeJS.Timeout | null = null;
+  /** When the current tracker session started (sign-in). */
+  private sessionStartedAt: number | null = null;
+  /** When the current idle period started (back-dated to the last input). */
+  private idleStartedAt: number | null = null;
+  /** The "Still here?" countdown, set by the idle engine. */
+  private warning: IdleWarning | null = null;
+  private device: DeviceIdentity | null = null;
+  private readonly timer: DayTimer;
 
   private startedOnce = false;
   /** Seconds since the last keyboard/mouse input, reported by the idle monitor. */
@@ -144,8 +155,17 @@ export class SessionManager extends EventEmitter {
   public lastSyncAt: number | null = null;
   public lastSyncError: string | null = null;
 
-  constructor(private readonly queue: LocalQueue) {
+  constructor(
+    private readonly queue: LocalQueue,
+    timer?: DayTimer,
+  ) {
     super();
+    this.timer = timer ?? new DayTimer();
+  }
+
+  /** This computer's id and name, added to every app event. */
+  setDevice(device: DeviceIdentity): void {
+    this.device = device;
   }
 
   /* ------------------------------ lifecycle ------------------------------ */
@@ -158,6 +178,9 @@ export class SessionManager extends EventEmitter {
       this.recordEvent(this.startedOnce ? 'signed_in' : 'app_started', this.startedOnce ? 'Tracking started after sign-in' : 'App started');
       this.startedOnce = true;
       this.state = 'active';
+      this.sessionStartedAt = Date.now();
+      this.timer.begin(uid, Date.now());
+      this.timer.set('work', Date.now());
       this.tickTimer = setInterval(() => this.tick(), 30_000);
       this.reevaluateFocus();
       if (!this.online) this.openOutage(Date.now());
@@ -165,21 +188,47 @@ export class SessionManager extends EventEmitter {
     this.emitStatus();
   }
 
-  /** Stop tracking. `reason` records why (sign-out or quit) as an app event. */
-  stop(reason?: 'signed_out' | 'app_quit'): void {
+  /** Stop tracking (quit or update). `reason` records a quit as an app event. */
+  stop(reason?: 'app_quit'): void {
     const now = Date.now();
     this.closeFocus(now);
     this.closeAway(now);
     this.closeAllCalls(now);
     this.closeOutage(now, reason === 'app_quit' ? 'Still offline when the app was closed' : 'Still offline when tracking stopped');
-    if (reason && this.state !== 'stopped') {
-      this.recordEvent(reason, reason === 'app_quit' ? 'App closed from the tray' : 'Signed out');
-    }
+    if (reason && this.state !== 'stopped') this.recordEvent(reason, 'App closed from the tray');
+    this.teardown(now);
+  }
+
+  /**
+   * End the tracker session for `reason` (Stop / Sign out, automatic sign-out, admin).
+   * When the session was idle, the idle period is discarded: nothing after the last
+   * input is saved, and calls are cut at the same moment. The sign-out is recorded as
+   * an app event with this computer's id; a timeout is a period event from the start
+   * of the discarded idle time to the sign-out.
+   */
+  endSession(reason: SessionEndReason, detail: string): void {
+    if (this.state === 'stopped') return;
+    const now = Date.now();
+    const idleFrom = this.state === 'idle' && this.idleStartedAt !== null ? Math.min(this.idleStartedAt, now) : null;
+    const cut = idleFrom ?? now;
+    this.closeFocus(cut);
+    if (this.away?.kind === 'idle') this.away = null; // discarded
+    else this.closeAway(now);
+    this.closeAllCalls(cut);
+    this.closeOutage(now, 'Still offline when the session ended');
+    if (reason === 'timeout') this.recordEventAt(END_EVENT[reason], detail, idleFrom ?? now, now);
+    else this.recordEvent(END_EVENT[reason], detail);
+    this.teardown(cut);
+  }
+
+  private teardown(timerEnd: number): void {
     if (this.tickTimer) clearInterval(this.tickTimer);
-    if (this.resumeTimer) clearTimeout(this.resumeTimer);
     this.tickTimer = null;
-    this.resumeTimer = null;
-    this.pausedUntil = null;
+    this.timer.end(timerEnd);
+    this.pauseReason = null;
+    this.idleStartedAt = null;
+    this.sessionStartedAt = null;
+    this.warning = null;
     this.state = 'stopped';
     this.uid = null;
     this.activeSeconds.clear();
@@ -189,7 +238,27 @@ export class SessionManager extends EventEmitter {
 
   updateSettings(settings: OrgSettings): void {
     this.settings = settings;
+    if (!this.levelOn) this.activeSeconds.clear();
     this.reevaluateFocus();
+  }
+
+  get trackerState(): TrackerState {
+    return this.state;
+  }
+
+  /** True while a call is open (the idle engine uses it for the capped call exemption). */
+  get hasCall(): boolean {
+    return this.calls.size > 0;
+  }
+
+  /** From the idle engine: the "Still here?" countdown appeared or went away. */
+  setWarning(warning: IdleWarning | null): void {
+    this.warning = warning;
+    this.emitStatus();
+  }
+
+  private get levelOn(): boolean {
+    return this.settings.trackActivityLevel !== false;
   }
 
   get currentSettings(): OrgSettings {
@@ -233,12 +302,8 @@ export class SessionManager extends EventEmitter {
     for (const c of active) {
       const key = `${c.provider}:${c.detectedBy}:${c.app ?? ''}`;
       seen.add(key);
-      if (!this.calls.has(key)) {
-        this.calls.set(key, { kind: 'call', key, label: callLabel(c), startedAt: now, call: c });
-        // A call while idle means the person is working: end the idle period.
-        // Not for microphone-only calls yet: that exemption gets an admin cap in Session 5.
-        if (this.state === 'idle' && !isMicCall(c)) this.onIdleChange(false, now);
-      }
+      // Whether a call ends idle (or postpones it) is decided by the idle engine, with the admin cap.
+      if (!this.calls.has(key)) this.calls.set(key, { kind: 'call', key, label: callLabel(c), startedAt: now, call: c });
     }
     for (const [key, open] of this.calls) {
       if (!seen.has(key)) {
@@ -254,7 +319,7 @@ export class SessionManager extends EventEmitter {
    * the last second. Only the fact "input happened in this second" is kept.
    */
   onInputSample(at: number = Date.now()): void {
-    if (this.state !== 'active') return;
+    if (this.state !== 'active' || !this.levelOn) return;
     this.activeSeconds.add(Math.floor(at / 1000));
   }
 
@@ -278,53 +343,57 @@ export class SessionManager extends EventEmitter {
     this.inputIdleSec = sec;
   }
 
+  /** From the idle engine: idle started at `idleStartedAt` (back-dated), or ended (now). */
   onIdleChange(isIdle: boolean, idleStartedAt: number): void {
     if (this.state === 'stopped' || this.state === 'paused') return;
     const now = Date.now();
     if (isIdle && this.state !== 'idle') {
-      if ([...this.calls.values()].some((c) => !isMicCall(c.call))) return; // calls are never idle
       const start = Math.min(Math.max(idleStartedAt, this.focus?.startedAt ?? idleStartedAt), now);
       this.closeFocus(start);
       this.away = { kind: 'idle', key: 'idle', label: 'Idle', startedAt: start };
       this.state = 'idle';
+      this.idleStartedAt = start;
+      this.timer.set(null, Math.min(idleStartedAt, now));
     } else if (!isIdle && this.state === 'idle') {
       this.closeAway(now);
       this.state = 'active';
+      this.idleStartedAt = null;
+      this.timer.set('work', now);
       this.reevaluateFocus();
     }
     this.emitStatus();
   }
 
-  pause(minutes: number | null): void {
+  /** Pause with a break reason (Q3), until resumed. */
+  pause(reason: string): void {
     if (this.state === 'stopped') return;
+    const why = (reason || 'Break').trim().slice(0, 60) || 'Break';
     const now = Date.now();
-    if (this.state !== 'paused') {
+    if (this.state === 'paused') {
+      if (why === this.pauseReason) return;
+      this.closeAway(now); // reason changed: one pause record per reason
+    } else {
       this.closeFocus(now);
       this.closeAway(now);
       this.closeAllCalls(now);
       this.closeOutage(now, 'Still offline when tracking was paused');
-      this.away = { kind: 'pause', key: 'pause', label: 'Paused', startedAt: now };
-      this.state = 'paused';
-      this.recordEvent('tracking_paused', minutes ? `Paused for ${minutes} minutes` : 'Paused until resumed');
     }
-    if (this.resumeTimer) clearTimeout(this.resumeTimer);
-    this.resumeTimer = null;
-    this.pausedUntil = null;
-    if (minutes && minutes > 0) {
-      this.pausedUntil = now + minutes * 60_000;
-      this.resumeTimer = setTimeout(() => this.resume(), minutes * 60_000);
-    }
+    this.away = { kind: 'pause', key: 'pause', label: `Paused · ${why}`, startedAt: now, reason: why };
+    this.state = 'paused';
+    this.pauseReason = why;
+    this.idleStartedAt = null;
+    this.timer.set('break', now);
+    this.recordEvent('tracking_paused', `Paused: ${why}`);
     this.emitStatus();
   }
 
   resume(): void {
     if (this.state !== 'paused') return;
-    if (this.resumeTimer) clearTimeout(this.resumeTimer);
-    this.resumeTimer = null;
-    this.pausedUntil = null;
     const now = Date.now();
     this.closeAway(now);
     this.state = 'active';
+    this.pauseReason = null;
+    this.timer.set('work', now);
     this.recordEvent('tracking_resumed', 'Tracking resumed');
     if (!this.online) this.openOutage(now);
     this.reevaluateFocus();
@@ -335,7 +404,7 @@ export class SessionManager extends EventEmitter {
   recordEvent(type: AppEventType, detail: string): void {
     if (!this.uid) return;
     const now = Date.now();
-    const data: AppEventRecord = { day: localDay(now), startedAt: now, endedAt: now, durationSec: 0, tz: currentTimeZone(), type, detail };
+    const data: AppEventRecord = { day: localDay(now), startedAt: now, endedAt: now, durationSec: 0, tz: currentTimeZone(), type, detail, ...this.deviceFields() };
     this.queue.push([{ id: randomUUID(), collection: 'app_events', uid: this.uid, queuedAt: now, data }]);
     this.emit('queued', this.queue.size);
   }
@@ -347,7 +416,7 @@ export class SessionManager extends EventEmitter {
     const start = Math.min(startedAt, now);
     const end = Math.max(start, Math.min(endedAt, now));
     const durationSec = Math.min(MAX_EVENT_SEC, Math.round((end - start) / 1000));
-    const data: AppEventRecord = { day: localDay(start), startedAt: start, endedAt: end, durationSec, tz: currentTimeZone(), type, detail };
+    const data: AppEventRecord = { day: localDay(start), startedAt: start, endedAt: end, durationSec, tz: currentTimeZone(), type, detail, ...this.deviceFields() };
     this.queue.push([{ id: randomUUID(), collection: 'app_events', uid: this.uid, queuedAt: now, data }]);
     this.emit('queued', this.queue.size);
   }
@@ -359,9 +428,13 @@ export class SessionManager extends EventEmitter {
   recordPastEvent(uid: string, type: AppEventType, detail: string, at: number): void {
     const now = Date.now();
     const when = Math.min(at, now);
-    const data: AppEventRecord = { day: localDay(when), startedAt: when, endedAt: when, durationSec: 0, tz: currentTimeZone(), type, detail };
+    const data: AppEventRecord = { day: localDay(when), startedAt: when, endedAt: when, durationSec: 0, tz: currentTimeZone(), type, detail, ...this.deviceFields() };
     this.queue.push([{ id: randomUUID(), collection: 'app_events', uid, queuedAt: now, data }]);
     this.emit('queued', this.queue.size);
+  }
+
+  private deviceFields(): Pick<AppEventRecord, 'deviceId' | 'deviceName'> {
+    return this.device ? { deviceId: this.device.id, deviceName: this.device.name } : {};
   }
 
   /* ------------------------------ status ------------------------------ */
@@ -381,7 +454,10 @@ export class SessionManager extends EventEmitter {
         ...(c.call!.app ? { app: c.call!.app } : {}),
       })),
       online: this.online,
-      pausedUntil: this.pausedUntil,
+      pauseReason: this.pauseReason,
+      sessionStartedAt: this.sessionStartedAt,
+      timer: this.timer.snapshot(Date.now()),
+      warning: this.warning,
       queueSize: this.queue.size,
       extensionConnected: Date.now() - this.extensionLastSeen < 120_000,
       lastSyncAt: this.lastSyncAt,
@@ -596,7 +672,7 @@ export class SessionManager extends EventEmitter {
     const top = parts[0];
 
     // Activity level on every app, browser and call record.
-    const level = open.kind === 'app' || open.kind === 'browser' || open.kind === 'call' ? this.activityBetween(startedAt, endedAt) : null;
+    const level = this.levelOn && (open.kind === 'app' || open.kind === 'browser' || open.kind === 'call') ? this.activityBetween(startedAt, endedAt) : null;
 
     if (open.kind === 'app' && open.app) {
       const id = randomUUID();
@@ -627,8 +703,10 @@ export class SessionManager extends EventEmitter {
       const data: CallRecord = { ...base, ...open.call };
       items.push({ id, collection: 'calls', uid, queuedAt, data });
       items.push(activity('call', { refCollection: 'calls', refId: id, ...level }));
-    } else if (open.kind === 'idle' || open.kind === 'pause') {
-      items.push(activity(open.kind));
+    } else if (open.kind === 'pause') {
+      items.push(activity('pause', open.reason ? { reason: open.reason } : {}));
+    } else if (open.kind === 'idle') {
+      items.push(activity('idle'));
     }
     return items;
   }

@@ -49,6 +49,11 @@ export interface LogRow {
   activeMinutes?: number[];
   /** calls detected by microphone: the program using it. */
   app?: string;
+  /** app_events (Session 5): the computer the event happened on. */
+  deviceId?: string;
+  deviceName?: string;
+  /** pause activities (Session 5): the break reason. */
+  reason?: string;
 }
 
 export interface AlertRow {
@@ -96,6 +101,12 @@ export const rangeActivitiesQuery = (from: string, to: string, uid?: string) =>
 /** One person's records of a kind (e.g. browser_logs) for a date range. */
 export const userRangeLogsQuery = (col: LogCollection, uid: string, from: string, to: string) =>
   query(collection(db, col), where('userId', '==', uid), where('day', '>=', from), where('day', '<=', to));
+
+/** App events for a date range (Sessions tab): everyone, or one person. */
+export const rangeEventsQuery = (from: string, to: string, uid?: string) =>
+  uid
+    ? query(collection(db, 'app_events'), where('userId', '==', uid), where('day', '>=', from), where('day', '<=', to))
+    : query(collection(db, 'app_events'), where('day', '>=', from), where('day', '<=', to));
 
 /** Everyone's activity records for one day (admins only). */
 export const orgDayActivitiesQuery = (day: string) => query(collection(db, 'activities'), where('day', '==', day));

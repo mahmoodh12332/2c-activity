@@ -11,6 +11,9 @@ const LABELS: Record<string, string> = {
   user_disabled: 'Disabled user',
   user_enabled: 'Enabled user',
   settings_changed: 'Changed settings',
+  session_ended_remotely: 'Ended session',
+  device_revoked: 'Removed computer',
+  device_allowed: 'Allowed computer again',
 };
 
 @Component({

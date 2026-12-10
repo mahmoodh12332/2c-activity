@@ -1,5 +1,6 @@
 import { Component, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import { httpsCallable } from 'firebase/functions';
 import type { Role } from '@shared';
 import { AuthService } from '../core/auth.service';
@@ -34,7 +35,7 @@ function tempPassword(): string {
 @Component({
   selector: 'app-users',
   standalone: true,
-  imports: [FormsModule, ErrorNoteComponent],
+  imports: [FormsModule, RouterLink, ErrorNoteComponent],
   template: `
     <div class="mx-auto max-w-6xl">
       <div class="mb-6 flex flex-wrap items-end justify-between gap-4">
@@ -87,6 +88,7 @@ function tempPassword(): string {
               <th>Email</th>
               <th>Role</th>
               <th>Consent</th>
+              <th title="Computers this person has signed in on">Computers</th>
               <th>Account</th>
               <th class="text-right">Actions</th>
             </tr>
@@ -109,6 +111,9 @@ function tempPassword(): string {
                   </select>
                 </td>
                 <td class="text-xs text-slate-600">{{ u.consentAcceptedAt ? u.consentAcceptedAt.toDate().toLocaleDateString() : 'Not yet' }}</td>
+                <td class="text-xs">
+                  <a [routerLink]="['/people', u.uid]" class="text-brand-600 hover:underline" [title]="deviceNames(u)">{{ deviceCount(u) }}</a>
+                </td>
                 <td>
                   @if (u.disabled) {
                     <span class="text-rose-700">Disabled</span>
@@ -146,6 +151,18 @@ export class UsersPage {
 
   constructor() {
     this.users.watch(usersQuery());
+  }
+
+  deviceCount(u: UserRow): string {
+    const n = Object.keys(u.devices ?? {}).length;
+    const removed = (u.revokedDevices ?? []).length;
+    return n === 0 ? '-' : `${n}${removed ? ` (${removed} removed)` : ''}`;
+  }
+
+  deviceNames(u: UserRow): string {
+    return Object.values(u.devices ?? {})
+      .map((d) => d.name)
+      .join(', ');
   }
 
   isMe(u: UserRow): boolean {

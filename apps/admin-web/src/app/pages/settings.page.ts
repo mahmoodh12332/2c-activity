@@ -30,6 +30,10 @@ interface SettingsForm {
   enforceLaunchAtLogin: boolean;
   allowQuit: boolean;
   allowedExtensionIds: string;
+  trackActivityLevel: boolean;
+  logoffWarningSec: number;
+  callExemptionMaxMin: number;
+  breakReasons: string;
 }
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -72,10 +76,23 @@ function toForm(s: OrgSettings): SettingsForm {
     enforceLaunchAtLogin: s.enforceLaunchAtLogin,
     allowQuit: s.allowQuit,
     allowedExtensionIds: s.allowedExtensionIds.join('\n'),
+    trackActivityLevel: s.trackActivityLevel,
+    logoffWarningSec: s.logoffWarningSec,
+    callExemptionMaxMin: s.callExemptionMaxMin,
+    breakReasons: s.breakReasons.join('\n'),
   };
 }
 
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, Number(v) || min));
+/** 0 is a valid value (e.g. "calls don't postpone sign-out"). */
+const clamp0 = (v: number, min: number, max: number) => Math.min(max, Math.max(min, Number.isFinite(Number(v)) ? Number(v) : min));
+
+/** Break reasons: one per line, case kept, no duplicates, at most 12 of up to 40 characters. */
+function reasons(text: string): string[] {
+  const out: string[] = [];
+  for (const r of text.split('\n').map((x) => x.trim().slice(0, 40))) if (r && !out.includes(r)) out.push(r);
+  return out.slice(0, 12);
+}
 
 @Component({
   selector: 'app-settings',
@@ -112,6 +129,10 @@ const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(mi
             <span><span class="block text-sm font-medium">Zoom and RingCentral calls</span><span class="text-sm text-slate-500">Start, end and length only</span></span>
             <input type="checkbox" class="h-5 w-5" [(ngModel)]="f.trackCalls" />
           </label>
+          <label class="flex items-center justify-between">
+            <span><span class="block text-sm font-medium">Activity level</span><span class="text-sm text-slate-500">Seconds per minute with any keyboard or mouse input (never which keys). Off: not measured at all.</span></span>
+            <input type="checkbox" class="h-5 w-5" [(ngModel)]="f.trackActivityLevel" />
+          </label>
           <div>
             <label class="label" for="urlMode">Website detail</label>
             <select id="urlMode" class="input" [(ngModel)]="f.urlMode">
@@ -125,7 +146,7 @@ const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(mi
           <h2 class="font-semibold md:col-span-3">Timing and retention</h2>
           <div>
             <label class="label" for="idle">Idle after (minutes)</label>
-            <input id="idle" type="number" min="1" max="60" class="input" [(ngModel)]="f.idleMinutes" />
+            <input id="idle" type="number" min="1" max="60" class="input" [(ngModel)]="f.idleMinutes" aria-describedby="idle-help" />
           </div>
           <div>
             <label class="label" for="sync">Sync every (seconds)</label>
@@ -138,8 +159,30 @@ const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(mi
         </section>
 
         <section class="card mb-6 grid gap-4 md:grid-cols-3">
+          <h2 class="font-semibold md:col-span-3">Automatic sign-out and breaks</h2>
+          <p id="idle-help" class="-mt-2 text-sm text-slate-500 md:col-span-3">
+            After "Idle after" without keyboard or mouse input, a "Still here?" warning appears on every screen. If nobody answers, the employee is signed out and
+            the time since their last input is not counted. Locking the PC, sleep and signing out of Windows sign them out at once.
+          </p>
+          <div>
+            <label class="label" for="warn">Warning length (seconds)</label>
+            <input id="warn" type="number" min="15" max="300" class="input" [(ngModel)]="f.logoffWarningSec" />
+          </div>
+          <div>
+            <label class="label" for="cap">Calls postpone sign-out for up to (minutes)</label>
+            <input id="cap" type="number" min="0" max="480" class="input" [(ngModel)]="f.callExemptionMaxMin" />
+            <p class="mt-1 text-xs text-slate-500">Zoom, RingCentral or the microphone in use. Counted from the last input; 0 = calls don't postpone it.</p>
+          </div>
+          <div>
+            <label class="label" for="reasons">Break reasons</label>
+            <textarea id="reasons" class="input h-28" [(ngModel)]="f.breakReasons"></textarea>
+            <p class="mt-1 text-xs text-slate-500">One per line, shown when an employee presses Pause.</p>
+          </div>
+        </section>
+
+        <section class="card mb-6 grid gap-4 md:grid-cols-3">
           <h2 class="font-semibold md:col-span-3">Work hours and alerts</h2>
-          <p class="-mt-2 text-sm text-slate-500 md:col-span-3">Alerts are raised only inside these hours: when someone's app goes offline, or isn't started 30 minutes after work begins.</p>
+          <p class="-mt-2 text-sm text-slate-500 md:col-span-3">Alerts are raised only inside these hours: when someone's app goes offline, isn't started 30 minutes after work begins, or someone is signed out for inactivity. Time tracked outside these hours shows as "after hours" in Reports.</p>
           <div>
             <label class="label" for="ws">Work starts</label>
             <input id="ws" type="time" class="input" [(ngModel)]="f.workStart" />
@@ -286,7 +329,15 @@ export class SettingsPage {
       allowQuit: f.allowQuit,
       // Extension IDs are case-sensitive lowercase a-p; keep as typed but trimmed.
       allowedExtensionIds: f.allowedExtensionIds.split(/[\n,]/).map((x) => x.trim()).filter(Boolean),
+      trackActivityLevel: f.trackActivityLevel,
+      logoffWarningSec: clamp(f.logoffWarningSec, 15, 300),
+      callExemptionMaxMin: clamp0(f.callExemptionMaxMin, 0, 480),
+      breakReasons: reasons(f.breakReasons),
     };
+    if (settings.breakReasons.length === 0) {
+      this.msg.set({ ok: false, text: 'Add at least one break reason.' });
+      return;
+    }
     if (settings.workHours.start >= settings.workHours.end) {
       this.msg.set({ ok: false, text: 'Work must end after it starts.' });
       return;

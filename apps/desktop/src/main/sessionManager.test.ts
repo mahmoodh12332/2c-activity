@@ -136,7 +136,7 @@ describe('SessionManager', () => {
     expect(of(items, 'application_logs')).toHaveLength(0);
   });
 
-  it('back-dates idle to when input stopped, and never marks a call as idle', () => {
+  it('back-dates idle to when input stopped', () => {
     sm.start('u1', DEFAULT_SETTINGS);
     sm.onWindow(code);
     advance(300);
@@ -148,33 +148,36 @@ describe('SessionManager', () => {
     sm.onIdleChange(false, Date.now());
     expect(of(items, 'application_logs')[0].durationSec).toBe(300);
     expect(of(items, 'activities').find((a) => a.type === 'idle')!.durationSec).toBe(360);
-
-    items.length = 0;
-    sm.onCalls([{ provider: 'zoom', detectedBy: 'window', title: 'Zoom Meeting' }]);
-    sm.onIdleChange(true, Date.now());
-    advance(120);
-    sm.onCalls([]);
-    expect(of(items, 'activities').some((a) => a.type === 'idle')).toBe(false);
-    expect(of(items, 'calls')[0]).toMatchObject({ provider: 'zoom', durationSec: 120 });
   });
 
   it('records pause and resume as events and as a pause activity', () => {
     sm.start('u1', DEFAULT_SETTINGS);
     sm.onWindow(code);
     advance(60);
-    sm.pause(15);
+    sm.pause('Lunch');
+    expect(sm.getStatus()).toMatchObject({ state: 'paused', pauseReason: 'Lunch' });
     advance(300);
     sm.resume();
-    const events = of(items, 'app_events').map((e) => e.type);
-    expect(events).toEqual(['app_started', 'tracking_paused', 'tracking_resumed']);
-    expect(of(items, 'activities').find((a) => a.type === 'pause')!.durationSec).toBe(300);
+    const events = of(items, 'app_events');
+    expect(events.map((e) => e.type)).toEqual(['app_started', 'tracking_paused', 'tracking_resumed']);
+    expect(events[1].detail).toBe('Paused: Lunch');
+    expect(of(items, 'activities').find((a) => a.type === 'pause')).toMatchObject({ durationSec: 300, label: 'Paused · Lunch', reason: 'Lunch' });
+    expect(sm.getStatus().pauseReason).toBeNull();
   });
 
-  it('auto-resumes after a timed pause', () => {
+  it('stays paused until resumed (no timed pauses), and splits the pause record when the reason changes', () => {
     sm.start('u1', DEFAULT_SETTINGS);
-    sm.pause(15);
-    advance(15 * 60 + 1);
-    expect(sm.getStatus().state).toBe('active');
+    sm.pause('Break');
+    advance(3 * 3600);
+    expect(sm.getStatus().state).toBe('paused');
+    sm.pause('Meeting (offline)');
+    advance(600);
+    sm.resume();
+    const pauses = of(items, 'activities').filter((a) => a.type === 'pause');
+    expect(pauses.map((p) => [p.reason, p.durationSec])).toEqual([
+      ['Break', 3 * 3600],
+      ['Meeting (offline)', 600],
+    ]);
   });
 
   it('records why tracking stopped', () => {
@@ -279,7 +282,7 @@ describe('SessionManager: Session 4 tracking engine', () => {
       sm.onIdleChange(true, Date.now());
       input(20); // input samples while idle are ignored (idle ends through the idle monitor)
       sm.onIdleChange(false, Date.now());
-      sm.pause(null);
+      sm.pause('Break');
       input(20);
       sm.resume();
       advance(10);
@@ -322,22 +325,12 @@ describe('SessionManager: Session 4 tracking engine', () => {
       expect(activity('call')[0]).toMatchObject({ label: 'Call · Microsoft Teams', refCollection: 'calls' });
     });
 
-    it('does not change idle yet (the capped exemption comes in Session 5)', () => {
-      sm.start('u1', DEFAULT_SETTINGS);
-      sm.onCalls([teams]);
-      sm.onIdleChange(true, Date.now());
-      expect(sm.getStatus().state).toBe('idle');
-      advance(60);
-      sm.onCalls([teams, { provider: 'zoom', detectedBy: 'window', title: 'Zoom Meeting' }]);
-      expect(sm.getStatus().state).toBe('active'); // a real call window still ends idle
-    });
-
     it('records nothing while paused or when calls are not tracked', () => {
       sm.start('u1', mergeSettings({ trackCalls: false }));
       sm.onCalls([teams]);
       advance(60);
       sm.updateSettings(DEFAULT_SETTINGS);
-      sm.pause(null);
+      sm.pause('Break');
       sm.onCalls([teams]);
       advance(60);
       sm.resume();
@@ -364,7 +357,7 @@ describe('SessionManager: Session 4 tracking engine', () => {
       sm.start('u1', DEFAULT_SETTINGS);
       sm.onConnectivity(false, Date.now());
       advance(60);
-      sm.pause(null);
+      sm.pause('Break');
       advance(60);
       sm.onConnectivity(true, Date.now());
       sm.onConnectivity(false, Date.now()); // flapping while paused: not recorded
@@ -384,9 +377,9 @@ describe('SessionManager: Session 4 tracking engine', () => {
     it('closes an open outage when tracking stops, and caps very long outages at one day', () => {
       sm.start('u1', DEFAULT_SETTINGS);
       sm.onConnectivity(false, Date.now() - 2 * 86_400_000);
-      sm.stop('signed_out');
+      sm.endSession('signed_out', 'Stop / Sign out pressed.');
       const outage = events().find((e) => e.type === 'internet_outage')!;
-      expect(outage).toMatchObject({ durationSec: 86_400, detail: 'Still offline when tracking stopped' });
+      expect(outage).toMatchObject({ durationSec: 86_400, detail: 'Still offline when the session ended' });
       expect(events().at(-1)!.type).toBe('signed_out');
     });
   });

@@ -73,6 +73,7 @@ export class ShellComponent {
   nav = [
     { path: '/', label: 'Team' },
     { path: '/alerts', label: 'Alerts' },
+    { path: '/sessions', label: 'Sessions' },
     { path: '/reports', label: 'Reports' },
     { path: '/users', label: 'Users' },
     { path: '/audit', label: 'Audit log' },

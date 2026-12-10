@@ -4,8 +4,17 @@ import './index.css';
 
 const root = ReactDOM.createRoot(document.getElementById('root')!);
 
-// Reminder windows on other monitors load "#/reminder": a tiny page without Firebase.
-if (window.location.hash.startsWith('#/reminder')) {
+// Reminder windows on other monitors load "#/reminder", and the idle warning windows
+// load "#/warning": tiny pages without Firebase.
+if (window.location.hash.startsWith('#/warning')) {
+  void import('./Warning').then(({ default: Warning }) => {
+    root.render(
+      <React.StrictMode>
+        <Warning />
+      </React.StrictMode>,
+    );
+  });
+} else if (window.location.hash.startsWith('#/reminder')) {
   void import('./Reminder').then(({ default: Reminder }) => {
     root.render(
       <React.StrictMode>

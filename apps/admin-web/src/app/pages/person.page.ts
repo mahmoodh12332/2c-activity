@@ -1,10 +1,13 @@
 import { Component, computed, effect, inject, signal } from '@angular/core';
 import { ActivatedRoute, RouterLink } from '@angular/router';
+import { httpsCallable } from 'firebase/functions';
 import {
   activityLevel,
   addDays,
   callDetectedByLabel,
   callProviderLabel,
+  dateTimeInZone,
+  eventLabel,
   formatDuration,
   formatLevel,
   localDay,
@@ -16,6 +19,7 @@ import {
   type LogCollection,
   type UserProfile,
 } from '@shared';
+import { functions } from '../core/firebase';
 import { TYPE_COLORS, effectiveStatus, hours, userLogsQuery, userSummariesQuery, type LogRow, type SummaryRow } from '../core/data';
 import { liveDoc, liveQuery } from '../core/live';
 import { downloadCsv } from '../core/csv';
@@ -30,18 +34,29 @@ const TABS: { key: LogCollection; label: string }[] = [
   { key: 'app_events', label: 'App events' },
 ];
 
-const EVENT_LABELS: Record<string, string> = {
-  app_started: 'App started',
-  app_quit: 'App closed',
-  signed_in: 'Signed in',
-  signed_out: 'Signed out',
-  tracking_paused: 'Paused',
-  tracking_resumed: 'Resumed',
-  consent_accepted: 'Consent accepted',
-  app_killed: 'App closed unexpectedly',
-  internet_lost: 'Internet lost',
-  internet_outage: 'Internet outage',
-};
+const endUserSessionFn = httpsCallable<{ uid: string; deviceId?: string | null }, { ok: boolean }>(functions, 'endUserSession');
+const setDeviceRevokedFn = httpsCallable<{ uid: string; deviceId: string; revoked: boolean }, { ok: boolean }>(functions, 'setDeviceRevoked');
+
+/** Turn a Cloud Functions error into something an admin can act on. */
+function callableMessage(err: unknown): string {
+  const e = err as { code?: string; message?: string };
+  const code = (e.code ?? '').replace('functions/', '');
+  if ((code === 'internal' && (!e.message || e.message === 'internal')) || code === 'not-found' || code === 'unavailable') {
+    return 'Could not reach the Cloud Functions. Deploy them with "npm run deploy:functions", then try again.';
+  }
+  if (code === 'permission-denied') return 'Your account is not an admin.';
+  return e.message || 'Something went wrong.';
+}
+
+interface DeviceRow {
+  id: string;
+  name: string;
+  appVersion?: string;
+  lastSeen: number | null;
+  firstSeen: number | null;
+  revoked: boolean;
+  current: boolean;
+}
 
 /** Colour of one minute on the activity lane: stronger green = more seconds with input. */
 const levelColor = (sec: number) => `rgba(16, 185, 129, ${(0.15 + 0.85 * Math.min(sec, 60) / 60).toFixed(2)})`;
@@ -82,9 +97,15 @@ interface Segment {
           </div>
           <input type="date" class="input w-auto" [value]="day()" [max]="today" (change)="setDay($any($event.target).value)" />
           <button class="btn-secondary" (click)="exportCsv()" [disabled]="logs.rows().length === 0">Export CSV</button>
+          @if (user.value(); as u) {
+            <button class="btn-danger" [disabled]="busy() || status(u) === 'offline'" [title]="status(u) === 'offline' ? 'Not signed in on any computer' : 'Sign this person out on every computer'" (click)="endSession(null)">End session</button>
+          }
         </div>
       </div>
-      <app-error-note [error]="logs.error() ?? month.error()" />
+      <app-error-note [error]="logs.error() ?? month.error() ?? actionError()" />
+      @if (notice()) {
+        <p class="mb-4 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{{ notice() }}</p>
+      }
 
       <div class="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-6">
         <app-stat label="Apps" [value]="fmt(totals().app)" />
@@ -248,6 +269,45 @@ interface Segment {
       </div>
 
       <div class="card mb-6">
+        <div class="mb-3 flex items-baseline justify-between gap-3">
+          <h2 class="font-semibold">Computers</h2>
+          <a routerLink="/sessions" class="text-sm text-brand-600 hover:underline">All sessions →</a>
+        </div>
+        @if (!devices().length) {
+          <p class="text-sm text-slate-500">No computer has reported yet (needs desktop app 0.3 or later).</p>
+        } @else {
+          <table class="table">
+            <thead>
+              <tr><th>Computer</th><th>Last seen</th><th>First seen</th><th>App</th><th class="text-right">Actions</th></tr>
+            </thead>
+            <tbody>
+              @for (d of devices(); track d.id) {
+                <tr [class.opacity-60]="d.revoked">
+                  <td class="font-medium">
+                    {{ d.name }}
+                    @if (d.current && !d.revoked) { <span class="ml-1 rounded bg-slate-100 px-1.5 py-0.5 text-xs font-normal text-slate-600">latest</span> }
+                    @if (d.revoked) { <span class="ml-1 rounded bg-rose-100 px-1.5 py-0.5 text-xs font-normal text-rose-700">removed</span> }
+                  </td>
+                  <td class="whitespace-nowrap text-slate-600">{{ d.lastSeen ? when(d.lastSeen) : '-' }}</td>
+                  <td class="whitespace-nowrap text-slate-600">{{ d.firstSeen ? when(d.firstSeen) : '-' }}</td>
+                  <td class="text-slate-600">{{ d.appVersion ?? '-' }}</td>
+                  <td class="space-x-2 whitespace-nowrap text-right">
+                    @if (!d.revoked) {
+                      <button class="btn-secondary py-1" [disabled]="busy()" (click)="endSession(d)">End session here</button>
+                      <button class="btn-danger py-1" [disabled]="busy()" (click)="setRevoked(d, true)">Remove</button>
+                    } @else {
+                      <button class="btn-secondary py-1" [disabled]="busy()" (click)="setRevoked(d, false)">Allow again</button>
+                    }
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+          <p class="mt-2 text-xs text-slate-400">A removed computer signs this person out and can't be used to sign in until you allow it again.</p>
+        }
+      </div>
+
+      <div class="card mb-6">
         <h2 class="mb-3 font-semibold">Last 30 days (hours)</h2>
         <app-bar-chart [labels]="chart().labels" [series]="chart().series" [height]="260" />
       </div>
@@ -279,7 +339,7 @@ interface Segment {
                     @case ('application_logs') { <th>Application</th><th>Window titles</th> }
                     @case ('browser_logs') { <th>Website</th><th>Pages</th> }
                     @case ('calls') { <th>Provider</th><th>Detected by</th> }
-                    @case ('app_events') { <th>Event</th><th>Detail</th> }
+                    @case ('app_events') { <th>Event</th><th>Computer</th><th>Detail</th> }
                   }
                 </tr>
               </thead>
@@ -346,7 +406,7 @@ interface Segment {
                         </td>
                       }
                       @case ('calls') { <td>{{ providerLabel(r) }}</td><td>{{ detectedLabel(r.detectedBy) }}</td> }
-                      @case ('app_events') { <td class="font-medium">{{ eventLabel(r.type) }}</td><td class="text-slate-600">{{ r.detail }}</td> }
+                      @case ('app_events') { <td class="font-medium">{{ eventLabel(r.type) }}</td><td class="whitespace-nowrap text-slate-600">{{ r.deviceName || '-' }}</td><td class="text-slate-600">{{ r.detail }}</td> }
                     }
                   </tr>
                 }
@@ -467,7 +527,61 @@ export class PersonPage {
   });
 
   eventLabel(type?: string): string {
-    return EVENT_LABELS[type ?? ''] ?? type ?? '';
+    return eventLabel(type);
+  }
+
+  /* ---------------- Session 5: computers, end session ---------------- */
+
+  busy = signal(false);
+  notice = signal<string | null>(null);
+  actionError = signal<string | null>(null);
+
+  devices = computed<DeviceRow[]>(() => {
+    const u = this.user.value();
+    if (!u?.devices) return [];
+    const revoked = new Set(u.revokedDevices ?? []);
+    return Object.entries(u.devices)
+      .map(([id, d]) => ({
+        id,
+        name: d.name || 'Unknown computer',
+        appVersion: d.appVersion,
+        lastSeen: d.lastSeenAt?.toMillis?.() ?? null,
+        firstSeen: d.firstSeenAt?.toMillis?.() ?? null,
+        revoked: revoked.has(id),
+        current: u.currentDeviceId === id,
+      }))
+      .sort((a, b) => (b.lastSeen ?? 0) - (a.lastSeen ?? 0));
+  });
+
+  when(ms: number): string {
+    return dateTimeInZone(ms, this.zoneFor());
+  }
+
+  private async act(fn: () => Promise<unknown>, ok: string): Promise<void> {
+    this.busy.set(true);
+    this.actionError.set(null);
+    this.notice.set(null);
+    try {
+      await fn();
+      this.notice.set(ok);
+    } catch (err) {
+      this.actionError.set(callableMessage(err));
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  /** Sign the person out on every computer (d = null) or on one. Recorded in the audit log. */
+  endSession(d: DeviceRow | null): void {
+    const who = this.user.value()?.displayName ?? 'this person';
+    const where = d ? ` on ${d.name}` : ' on every computer';
+    if (!confirm(`End ${who}'s session${where}? Their timer stops and they see the sign-in window. Records already made are kept.`)) return;
+    void this.act(() => endUserSessionFn({ uid: this.uid(), deviceId: d?.id ?? null }), `Session end sent${where}. The app signs out within seconds when it is online.`);
+  }
+
+  setRevoked(d: DeviceRow, revoked: boolean): void {
+    if (revoked && !confirm(`Remove ${d.name} from this account? It signs out now and can't be used to sign in until you allow it again.`)) return;
+    void this.act(() => setDeviceRevokedFn({ uid: this.uid(), deviceId: d.id, revoked }), revoked ? `${d.name} removed.` : `${d.name} can be used again.`);
   }
 
   providerLabel(r: LogRow): string {
@@ -534,7 +648,7 @@ export class PersonPage {
       title: `${r.label} · ${hm(r.startedAt.toMillis())}–${hm(r.endedAt.toMillis())}`,
     });
     const eventColor = (t?: string) =>
-      t === 'app_quit' || t === 'signed_out' || t === 'app_killed'
+      t === 'app_quit' || t === 'signed_out' || t === 'app_killed' || t?.startsWith('session_') || t === 'device_revoked'
         ? '#e11d48'
         : t === 'internet_lost' || t === 'internet_outage'
           ? '#f59e0b'
@@ -612,7 +726,7 @@ export class PersonPage {
       case 'calls':
         return downloadCsv(name, ['day', 'start', 'end', 'seconds', 'provider', 'detected by', 'title', 'program'], rows.map((r) => [...base(r), r.provider, r.detectedBy, r.title, r.app ?? '']));
       case 'app_events':
-        return downloadCsv(name, ['day', 'time', 'event', 'detail', 'time zone'], rows.map((r) => [r.day, r.startedAt.toDate().toISOString(), this.eventLabel(r.type), r.detail, r.tz]));
+        return downloadCsv(name, ['day', 'time', 'event', 'detail', 'time zone', 'computer', 'seconds'], rows.map((r) => [r.day, r.startedAt.toDate().toISOString(), this.eventLabel(r.type), r.detail, r.tz, r.deviceName ?? '', r.durationSec]));
     }
   }
 }

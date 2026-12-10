@@ -108,7 +108,16 @@ export class AlertsPage {
   }
 
   typeLabel(type: string): string {
-    return type === 'went_offline' ? 'Went offline' : type === 'app_killed' ? 'App closed unexpectedly' : 'Not started';
+    switch (type) {
+      case 'went_offline':
+        return 'Went offline';
+      case 'app_killed':
+        return 'App closed unexpectedly';
+      case 'inactive_logoff':
+        return 'Signed out for inactivity';
+      default:
+        return 'Not started';
+    }
   }
 
   when(ms: number): string {

@@ -1,6 +1,6 @@
 import { Component, computed } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { dateTimeInZone, formatDuration, localDay, timeInZone, zoneLabel, type UserProfile, type UserStatus } from '@shared';
+import { dateTimeInZone, formatDuration, localDay, timeInZone, zoneLabel, type UserProfile, type UserStatus, offlineReasonLabel } from '@shared';
 import { activeSec, effectiveStatus, orgDayActivitiesQuery, orgSummariesQuery, usersQuery, type LogRow, type SummaryRow, type UserRow } from '../core/data';
 import { liveQuery } from '../core/live';
 import { ErrorNoteComponent, StatComponent, StatusBadgeComponent } from '../shared/ui';
@@ -129,20 +129,9 @@ export class TeamPage {
   /** What the person is doing, or why they are offline. */
   doing(u: UserProfile, status: UserStatus): string {
     if (status === 'active') return u.currentActivity || '-';
-    if (status === 'paused') return 'Paused tracking';
+    if (status === 'paused') return u.pauseReason ? `On a break: ${u.pauseReason}` : 'Paused tracking';
     if (status === 'idle') return 'Away from the computer';
-    switch (u.offlineReason) {
-      case 'quit':
-        return 'Closed the app';
-      case 'signed_out':
-        return 'Signed out';
-      case 'updating':
-        return 'Installing an update';
-      case 'no_heartbeat':
-        return 'Stopped reporting';
-      default:
-        return u.appVersion ? '-' : 'App not installed yet';
-    }
+    return offlineReasonLabel(u.offlineReason) ?? (u.appVersion ? '-' : 'App not installed yet');
   }
 
   /** Start of the day, in the employee's own time zone. */

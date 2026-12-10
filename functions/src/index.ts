@@ -5,7 +5,7 @@ import { setGlobalOptions, logger } from 'firebase-functions/v2';
 import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https';
 import { onDocumentCreated, onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
-import { appKilledMessage, isWithinWorkHours, minutesSinceStart, summaryKey, workDayKey, type WorkHours } from './logic';
+import { appKilledMessage, inactiveLogoffMessage, isWithinWorkHours, minutesSinceStart, offlineReasonText, summaryKey, workDayKey, type WorkHours } from './logic';
 
 initializeApp();
 const db = getFirestore();
@@ -146,6 +146,54 @@ export const setUserDisabled = onCall<{ uid: string; disabled: boolean }>(async 
 });
 
 /* ------------------------------------------------------------------ */
+/* Callable: remote end session and devices (Session 5, admin, audited) */
+/* ------------------------------------------------------------------ */
+
+const DEVICE_ID_RE = /^[0-9a-f-]{36}$/i;
+
+async function deviceName(uid: string, deviceId: string | null): Promise<string> {
+  if (!deviceId) return '';
+  const u = (await db.collection('users').doc(uid).get()).data();
+  return String(u?.devices?.[deviceId]?.name ?? '');
+}
+
+/**
+ * End a user's tracker session from the admin panel: on every computer, or on one
+ * (deviceId). The desktop app watches users/{uid}.endSession and signs out when a
+ * newer request arrives (only this function may write that field).
+ */
+export const endUserSession = onCall<{ uid: string; deviceId?: string | null }>(async (req) => {
+  const actor = requireAdmin(req);
+  const uid = String(req.data?.uid ?? '');
+  const deviceId = req.data?.deviceId ? String(req.data.deviceId) : null;
+  if (!uid) throw new HttpsError('invalid-argument', 'uid is required.');
+  if (deviceId && !DEVICE_ID_RE.test(deviceId)) throw new HttpsError('invalid-argument', 'Unknown device.');
+  const target = await getAuth().getUser(uid);
+  await db
+    .collection('users')
+    .doc(uid)
+    .set({ endSession: { at: FieldValue.serverTimestamp(), by: actor.uid, byEmail: actor.email, deviceId } }, { merge: true });
+  await audit('session_ended_remotely', actor, { uid, email: target.email }, { deviceId, deviceName: await deviceName(uid, deviceId) });
+  return { ok: true };
+});
+
+/** Remove a computer from a user's account (it can no longer be used to sign in), or allow it again. */
+export const setDeviceRevoked = onCall<{ uid: string; deviceId: string; revoked: boolean }>(async (req) => {
+  const actor = requireAdmin(req);
+  const uid = String(req.data?.uid ?? '');
+  const deviceId = String(req.data?.deviceId ?? '');
+  const revoked = Boolean(req.data?.revoked);
+  if (!uid || !DEVICE_ID_RE.test(deviceId)) throw new HttpsError('invalid-argument', 'uid and a device id are required.');
+  const target = await getAuth().getUser(uid);
+  await db
+    .collection('users')
+    .doc(uid)
+    .set({ revokedDevices: revoked ? FieldValue.arrayUnion(deviceId) : FieldValue.arrayRemove(deviceId) }, { merge: true });
+  await audit(revoked ? 'device_revoked' : 'device_allowed', actor, { uid, email: target.email }, { deviceId, deviceName: await deviceName(uid, deviceId) });
+  return { ok: true };
+});
+
+/* ------------------------------------------------------------------ */
 /* Triggers: daily_summaries (exactly once per record)                 */
 /* ------------------------------------------------------------------ */
 
@@ -188,25 +236,35 @@ export const onBrowserLogCreated = onDocumentCreated('browser_logs/{id}', async 
 /* ------------------------------------------------------------------ */
 
 /**
- * The desktop app writes an `app_killed` event when it finds that its previous run
- * ended without a clean exit (ended in Task Manager, crashed, or power lost).
- * Admins get one alert per event, at any time of day.
+ * Alerts from desktop app events:
+ *  - `app_killed`: the previous run ended without a clean exit (ended in Task Manager,
+ *    crashed, or power lost). One alert per event, at any time of day.
+ *  - `session_timeout` (Session 5): automatic sign-out after no keyboard/mouse input.
+ *    One alert per event, inside work hours only.
  */
 export const onAppEventCreated = onDocumentCreated('app_events/{id}', async (event) => {
   const d = event.data?.data();
-  if (!d || d.type !== 'app_killed' || !d.userId) return;
+  if (!d || !d.userId || (d.type !== 'app_killed' && d.type !== 'session_timeout')) return;
   const settings = await loadSettings();
-  const user = (await db.collection('users').doc(String(d.userId)).get()).data();
   const at = (d.startedAt as Timestamp | undefined)?.toMillis() ?? Date.now();
+  const end = (d.endedAt as Timestamp | undefined)?.toMillis() ?? at;
+  if (d.type === 'session_timeout' && !isWithinWorkHours(end, settings.workHours)) return;
+  const user = (await db.collection('users').doc(String(d.userId)).get()).data();
+  const who = String(user?.displayName ?? user?.email ?? 'A user');
+  const tz = settings.workHours.timeZone;
+  const alert =
+    d.type === 'app_killed'
+      ? { id: `app_killed_${event.params.id}`, type: 'app_killed', message: appKilledMessage(who, d.detail, at, tz) }
+      : { id: `inactive_logoff_${event.params.id}`, type: 'inactive_logoff', message: inactiveLogoffMessage(who, at, end, tz) };
   await db
     .collection('alerts')
-    .doc(`app_killed_${event.params.id}`)
+    .doc(alert.id)
     .create({
-      type: 'app_killed',
+      type: alert.type,
       userId: d.userId,
       orgId: d.orgId ?? ORG_ID,
-      day: workDayKey(at, settings.workHours.timeZone),
-      message: appKilledMessage(String(user?.displayName ?? user?.email ?? 'A user'), d.detail, at, settings.workHours.timeZone),
+      day: workDayKey(end, tz),
+      message: alert.message,
       createdAt: FieldValue.serverTimestamp(),
       resolved: false,
     })
@@ -290,7 +348,7 @@ export const markOffline = onSchedule('every 5 minutes', async () => {
 
     // 2a. Went offline during work hours (one alert per offline episode).
     if (seen && now - seen > staleMs && workDayKey(seen, settings.workHours.timeZone) === day) {
-      const reason = u.offlineReason === 'quit' ? 'closed the app' : u.offlineReason === 'signed_out' ? 'signed out' : 'stopped reporting (PC off, no internet, or app ended)';
+      const reason = offlineReasonText(u.offlineReason);
       const created = await db
         .collection('alerts')
         .doc(`went_offline_${doc.id}_${seen}`)

@@ -59,3 +59,34 @@ export function appKilledMessage(who: string, detail: unknown, at: number, timeZ
   const extra = typeof detail === 'string' && detail.trim() ? ` ${detail.trim().slice(0, 300)}` : '';
   return `${who}'s app was closed unexpectedly around ${time}.${extra}`;
 }
+
+/** Alert text for an automatic sign-out after no keyboard/mouse input (Session 5). */
+export function inactiveLogoffMessage(who: string, lastInputAt: number, signedOutAt: number, timeZone: string): string {
+  const fmt = (ms: number) => new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms));
+  const minutes = Math.max(1, Math.round((signedOutAt - lastInputAt) / 60_000));
+  return `${who} was signed out for inactivity at ${fmt(signedOutAt)}: no keyboard or mouse input for ${minutes} min (since ${fmt(lastInputAt)}).`;
+}
+
+/** Why a user went offline, for the "went offline" alert. */
+export function offlineReasonText(reason: unknown): string {
+  switch (reason) {
+    case 'quit':
+      return 'closed the app';
+    case 'signed_out':
+      return 'signed out';
+    case 'timeout':
+      return 'was signed out for inactivity';
+    case 'locked':
+      return 'locked the computer (signed out)';
+    case 'sleep':
+      return 'put the computer to sleep (signed out)';
+    case 'os_logoff':
+      return 'shut down or signed out of Windows';
+    case 'remote':
+      return 'had the session ended by an admin';
+    case 'device_revoked':
+      return 'was signed out (computer removed by an admin)';
+    default:
+      return 'stopped reporting (PC off, no internet, or app ended)';
+  }
+}

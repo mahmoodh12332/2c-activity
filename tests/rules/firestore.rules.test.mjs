@@ -51,6 +51,12 @@ describe('log collections', () => {
     await assertSucceeds(setDoc(doc(employee(), 'activities/level'), log('emp1', { type: 'app', label: 'Code', activeSec: 42, activeMinutes: [42] })));
     await assertSucceeds(setDoc(doc(employee(), 'app_events/lost'), log('emp1', { type: 'internet_lost', durationSec: 0, detail: 'x' })));
     await assertSucceeds(setDoc(doc(employee(), 'app_events/outage'), log('emp1', { type: 'internet_outage', durationSec: 300, detail: 'Connection restored' })));
+    // Session 5: sign-out events with the device, pause records with a reason.
+    const dev = { deviceId: '11111111-2222-3333-4444-555555555555', deviceName: 'FRONTDESK-07' };
+    for (const type of ['session_timeout', 'session_locked', 'session_sleep', 'session_os_logoff', 'session_ended_remotely', 'device_revoked']) {
+      await assertSucceeds(setDoc(doc(employee(), `app_events/${type}`), log('emp1', { type, durationSec: type === 'session_timeout' ? 360 : 0, detail: 'x', ...dev })));
+    }
+    await assertSucceeds(setDoc(doc(employee(), 'activities/pause'), log('emp1', { type: 'pause', label: 'Paused · Lunch', reason: 'Lunch' })));
   });
 
   it("refuses records written for someone else, or with a bad shape", async () => {
@@ -85,6 +91,21 @@ describe('users', () => {
     await assertSucceeds(updateDoc(doc(employee(), 'users/emp1'), { status: 'active', timeZone: 'Asia/Karachi', offlineReason: '' }));
     await assertFails(updateDoc(doc(employee(), 'users/emp1'), { role: 'admin' }));
     await assertFails(updateDoc(doc(employee(), 'users/emp1'), { disabled: false }));
+  });
+
+  it('lets a user report their devices, but not clear a remote end-session or a revoked device (Session 5)', async () => {
+    await assertSucceeds(
+      updateDoc(doc(employee(), 'users/emp1'), {
+        currentDeviceId: '11111111-2222-3333-4444-555555555555',
+        'devices.11111111-2222-3333-4444-555555555555.name': 'FRONTDESK-07',
+        'devices.11111111-2222-3333-4444-555555555555.lastSeenAt': now,
+        pauseReason: 'Lunch',
+      }),
+    );
+    await assertFails(updateDoc(doc(employee(), 'users/emp1'), { revokedDevices: [] }));
+    await assertFails(updateDoc(doc(employee(), 'users/emp1'), { endSession: null }));
+    const newbie = env.authenticatedContext('new2', {}).firestore();
+    await assertFails(setDoc(doc(newbie, 'users/new2'), { role: 'employee', orgId: 'main', revokedDevices: [] }));
   });
 
   it('lets a new user create their own profile only as an employee', async () => {

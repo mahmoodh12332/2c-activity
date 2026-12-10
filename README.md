@@ -4,7 +4,7 @@ A Windows desktop tracker, a web admin panel, and a Firebase backend (project `d
 
 | Part | Folder | What it does |
 | --- | --- | --- |
-| Desktop app | `apps/desktop` | Electron + React. Tracks the active app, browser tabs (through the extension), Zoom/RingCentral calls, idle and pause time. Shows the employee their own dashboard. Lives in the system tray. |
+| Desktop app | `apps/desktop` | Electron + React. Tracks the active app, browser tabs (through the extension), Zoom/RingCentral calls, idle and pause time. Shows the employee a work timer with Pause / Resume and Stop / Sign out, and signs them out automatically after inactivity, lock or sleep. Lives in the system tray. |
 | Web admin panel | `apps/admin-web` | Angular 18 on Firebase Hosting (or one double-click HTML file). Team status, per-person timelines, reports with CSV export, user management, company settings. Admins only. |
 | Browser extension | `extension` | Chrome/Edge (Manifest V3). Sends the active tab's address and RingCentral web call state to the desktop app on `127.0.0.1:47615`. |
 | Cloud Functions | `functions` | User management (create, set role, disable), exactly-once daily summaries, work-hours alerts, audit log, 90-day cleanup, presence check. |
@@ -16,7 +16,7 @@ A Windows desktop tracker, a web admin panel, and a Firebase backend (project `d
 
 ```
 Browser extension ──► Desktop app (main process)
-                        window tracker · call detector · idle monitor
+                        window tracker · call detector · idle engine
                                    │
                             session manager ──► encrypted local queue
                                                         │
@@ -96,7 +96,7 @@ From Linux or macOS (no Wine needed): `npm run dist:linux-to-win -w apps/desktop
 - **Start with Windows:** on by policy (admin Settings → "Start with Windows (required)"). The app starts hidden in the tray.
 - **Logs:** `%APPDATA%\Activity Monitor Pro\logs\main.log` (rotated at 2 MB). Employees can open the folder from Settings → "Open log folder".
 
-What employees see: sign-in → consent screen (must accept before anything is tracked) → dashboard with live status, today's totals, a timeline, top apps and websites, and a 7-day chart. Pause/resume is in the dashboard and the tray menu. Closing the window keeps tracking in the tray.
+What employees see: sign-in → consent screen (must accept before anything is tracked) → a small timer window: time worked today, Pause (with a break reason) / Resume, Stop / Sign out, and their own sessions today. Pause/resume is also in the tray menu. Closing the window keeps tracking in the tray. After the admin's idle time without input, a "Still here?" warning shows on every monitor; if nobody answers, the employee is signed out and the idle time is not counted. Locking the PC, sleep or signing out of Windows signs them out at once.
 
 **Quit** from the tray asks for confirmation, records an "app closed" event, uploads what's queued, and marks the user offline with the reason. Admins can hide Quit entirely (Settings → "Allow Quit"). Ending the app in Task Manager can't be prevented, but heartbeats stop, so a "went offline" alert follows within the alert window.
 
@@ -111,7 +111,8 @@ Without the extension, browser time is still recorded, but as app time with the 
 ## Company settings (admin panel → Settings)
 
 You can set:
-- **Tracking:** idle threshold (default 5 min), what is tracked, and full URL vs domain only (default full URL).
+- **Tracking:** idle threshold (default 5 min), what is tracked (incl. activity level on/off), and full URL vs domain only (default full URL).
+- **Automatic sign-out and breaks:** warning length (default 60 s), how long a call postpones sign-out (default 120 min), break reasons.
 - **Alerts:** work hours, workdays and time zone (default 09:00–18:00 Mon–Fri, Asia/Karachi), and how long someone can be offline before an alert (default 20 min).
 - **Desktop app policy:** require start with Windows, and allow Quit.
 - **Security:** the browser extension allowlist.
@@ -135,7 +136,7 @@ If a new Zoom/RingCentral version renames its windows, update the patterns in Se
 | `application_logs` | Desktop app | app name, exe path, window title |
 | `browser_logs` | Desktop app | browser, full URL (or domain), page title |
 | `calls` | Desktop app | provider, detectedBy (window / extension) |
-| `app_events` | Desktop app | app started / closed, signed in / out, paused / resumed |
+| `app_events` | Desktop app | app started / closed, signed in / out, paused / resumed, automatic and admin sign-outs (with the computer), internet outages |
 | `daily_summaries/{uid}_{day}` | Functions | totals per type, seconds per app and per domain |
 | `summary_marks` | Functions | exactly-once markers for summary updates |
 | `alerts` | Functions (admins resolve) | went offline / not started, during work hours |
