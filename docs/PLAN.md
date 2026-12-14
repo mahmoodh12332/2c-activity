@@ -4,282 +4,244 @@ Sources:
 - 08 Dec 2026 meeting (prototype review).
 - "Build feature list" (Time Doctor parity review for remote healthcare teams), merged 10 Dec 2026.
 - Answers given on 10 Dec 2026.
+- 11 Dec 2026 meeting (architecture and MVP scope: three data sources, multi-tenant, admin panel per tenant).
+- MVP plan agreed with the product owner on 13 Dec 2026: [2C Activity: MVP plan and timeline](https://claude.ai/artifact/MY61USgqJSRkffCBa5swih).
+- Answers on 14 Dec 2026 (Q8, Q11, Q24–Q26: super admin, organizations and client keys).
 - The existing v0.2.0 codebase.
 
 Owner: Fahad. 2C Health API endpoints and tokens: Imran.
 
+Working docs: [API contract](API_CONTRACT.md) (shared by both tracks) · [Dev 1 brief: server + admin panel](tracks/DEV1_SERVER_ADMIN.md) · [Dev 2 brief: desktop](tracks/DEV2_DESKTOP.md).
+
 ## 1. Decisions made
 
-> **Direction change, 10 Dec 2026 (Session T): local-only desktop app.** The employee works on a remote PC where the app is installed, signs in with 2C Health credentials, works until Stop / Sign out, and before signing out produces an **EOD report that the system fills in from the day's record**. The employee can edit it (add or remove anything), saves it to a local drive, and is responsible for it. The app keeps its own record of the day and of every saved EOD on the PC, so the original stays next to the edited report. There is **no central database for now**: Firebase, the Cloud Functions and the admin web portal are removed in Session L. The self-hosted server (section 3) and the admin portal (section 2) are **parked** until central storage is approved. PHI: titles and URLs may appear in the EOD; accepted, because reports stay internal.
+> **Direction change, 13 Dec 2026: client-server MVP, multi-tenant, on AWS.** This replaces the local-only plan of 10 Dec 2026 (Session T). The Windows desktop app records each employee's work and sends it to a multi-tenant server on AWS. The employee signs in with 2C Health credentials; the server verifies them with the 2C login API and creates or maps the user in its own database. The employee writes the EOD report by hand in the app, with the day's activity beside it for reference; sign-out checks that today's EOD is done. Admins open `https://{existing url}/{tenant}` and see one row per user per day with three columns: desktop activity, EOD report, 2C work-session data. 2C Health is tenant 1. A super admin creates organizations (tenants) and a client key for each; the desktop app uses its client key to identify its organization and load that organization's configuration from the server. The EOD is stored on the server and the employee can create or edit it for the last 7 days. Claude Code builds the MVP; two developers review and decide; DevOps sets up AWS and the URL in parallel. Go-live target: 13 Jan 2027.
 
 | Decision | Answer | What it means for the build |
 | --- | --- | --- |
-| Data hosting | **On each PC (local-only), 10 Dec 2026.** Earlier answer: a server the company controls; now parked | Records stay in an encrypted store on the PC. Firebase removed in Session L. Central server (section 3) only if approved later |
-| EOD report | **Filled in by the system, editable by the employee, saved to a local drive** (10 Dec 2026) | Required on Stop / Sign out (S8). Pre-filled from the day's record; the app keeps the record and each saved EOD version; PDF + CSV to a folder the user picks |
-| Admin web portal | **Parked** (10 Dec 2026) | No portal while there is no central storage. Section 2 parity applies only if it returns |
+| Architecture | **Client-server, multi-tenant** (13 Dec 2026; replaces local-only of 10 Dec) | Every record carries its tenant. 2C Health is tenant 1; a second tenant (e.g. Cenexa) must fit without a new data model |
+| Hosting | **AWS, BAA already in place** (13 Dec 2026) | Container service + PostgreSQL with encryption at rest, backups, monitoring. DevOps configures it and the existing URL |
+| URL | **Existing URL; admin panel at `/{tenant}`, API at `/api`** | Tenant taken from the URL path in the admin panel |
+| Organizations and client keys | **A super admin creates organizations and a client key for each** (Q26, 14 Dec 2026) | The desktop sends its client key; the server resolves the organization and returns its configuration (login method, settings). Keys can be revoked and replaced. Super admin is a platform role above tenant admins |
+| Employee login | **Server verifies with the tenant's login API** (2C login API for 2C Health) | Desktop sends credentials to our server; server calls 2C, then creates or maps the user and issues its own tokens. Each tenant has its own login adapter |
+| Admin login | **Own admin accounts on the server** | Separate from employee login. First admins: 2 named by the product owner + 1 emergency (break-glass) account |
+| Data sources in the report | **Desktop activity, EOD report, 2C work-session data** (11 Dec meeting) | External data is converted to a standard format (task, time spent, optional facility) so every tenant fits one report |
+| Organization-specific roles | **Not recorded, reported or filtered** (13 Dec 2026) | 2C's CM, CF etc. exist only at 2C; the Daily Report filters by single user, all users and date range only |
+| EOD report | **Written by the employee in the desktop app**, day's activity shown beside it | Fields: tasks with time spent, roadblocks, plan for tomorrow. Stored on the server, each saved version kept. The employee can create or edit the EOD of any of the last 7 days (Q24, 14 Dec 2026); older days are read-only |
+| Sign-out | **No reason asked; checks that today's EOD is done** (13 Dec 2026) | If the EOD is missing, Stop / Sign out opens the editor first. Automatic sign-outs (idle, lock, sleep) don't wait for it: a missing EOD can be written later, within 7 days. Pause keeps its reasons |
+| Settings | **From the server**, per tenant (admin Settings page) | Replaces both `settings/main` in Firestore and the installer settings file planned on 10 Dec |
+| Patient data (PHI) | **Covered by the existing AWS BAA** | Encryption at rest, access logging, raw activity kept 90 days; domain-only URLs stay available as a setting |
 | On-top login window | **Remind only** | Topmost window re-asserted on a timer; no kiosk mode, no OS lock |
 | Devices | **Company and personal/contractor PCs** | No device management. Watchdog and auto-start work per user, without admin rights |
 | Platforms | **Windows only** | |
-| Auto-logoff | **Ends the tracker session only** | Never locks the PC or the EHR; sales material says so |
+| Auto-logoff | **Ends the tracker session only** | Never locks the PC or the EHR |
 | Idle threshold | **Set by admin in Settings** | One setting drives idle, warning and logoff |
 | Idle minutes before logoff | **Discarded** | Session cut back to the last input |
 | Screen capture | **None at all** | Never built |
-| Window titles | **Recorded** (Q14 answer) | Stay on by default as today. Admin per-app exclusion stays. Full URLs stay as today (admin can switch to domain only) |
-| URL default | **Full URLs** (Q19 answer) | `urlMode: 'full'` stays the default; domain-only remains an admin setting |
-| Timer start | **Starts on login** (Q1 answer) | No separate Start press after login; Start is the "resume" after a pause |
-| Stop / Sign Out | **Same action: EOD form, then sign out** (Q2 answer) | |
-| Activity level | **Active seconds per minute** (Q4 answer) | No global keyboard hook |
-| Authentication | **2C Health login** | Local-only: the desktop calls the 2C login API directly (Q20). The earlier design (our server checks with 2C and issues its own token) is parked with section 3 |
-| Desktop controls | **Timer + Pause/Resume + Stop / Sign Out** | Desktop shows no settings |
-| Settings | **Settings file shipped with the installer** (10 Dec 2026; was: admin web portal only) | IT edits it per install (Q21); employees can't change it from the app |
+| Window titles and URLs | **Recorded, full URLs** (Q14, Q19) | Per-app exclusion stays; domain-only is an admin setting |
+| Timer start | **Starts on login** (Q1) | No separate Start press after login; Start is the "resume" after a pause |
+| Activity level | **Active seconds per minute** (Q4) | No global keyboard hook |
+| Desktop controls | **Taskbar icon: Pause (with reason) / Resume / Stop / Sign out** | Desktop shows no settings |
 | Auto-start on boot | **Yes** | Already built; kept |
-| Break reasons | **Break, Lunch, Meeting (offline), Other; admin-editable** (Q3 answer) | Pause asks for a reason; pauses last until Resume |
-| Outside work hours | **Tracked, marked "after hours"** (Q5 answer) | Reports show after-hours time per day and person |
-| Warning length and call cap | **60 s warning; calls postpone sign-out for up to 120 min** (Q13 answer) | Both are admin settings; the cap applies to every kind of call |
+| Break reasons | **Break, Lunch, Meeting (offline), Other; admin-editable** (Q3) | Pause asks for a reason; pauses last until Resume |
+| Outside work hours | **Tracked, marked "after hours"** (Q5) | Reports show after-hours time |
+| Warning length and call cap | **60 s warning; calls postpone sign-out for up to 120 min** (Q13) | Both are admin settings; the cap applies to every kind of call |
+| Code signing | **Certificate bought before the pilot** | No SmartScreen warning for pilot users |
 
-## 2. Admin panel: existing features are kept (parked)
+## 2. Admin panel
 
-> **Parked 10 Dec 2026:** the admin portal is removed in Session L with Firebase. This section applies again only if central storage is approved.
+The existing Angular admin panel (`apps/admin-web`) keeps its look and moves from Firebase to the server API, under `/{tenant}`.
 
-Everything the admin panel shows and does today stays: same pages, same data, same layout. Only the data source behind it changes (Firebase → our own server API), in Session 3. Session 3 does not finish until this checklist passes against the new server:
-
-| Page | Existing features kept |
-| --- | --- |
-| Team | Live status (active, idle, paused, offline), "Doing now", day start time, last seen, calls, team active time today, links to person and reports |
-| Person | Day timeline, apps, websites with pages, window titles, calls (provider, detected by), app events, idle and paused totals, 30-day hours chart, CSV export |
-| Reports | Date range, per-person filter, hours per day and per person, active/idle/paused/calls, days active, average per active day, top apps and websites, CSV / daily CSV / summary CSV |
-| Alerts | Went offline / not started alerts, mark resolved |
-| Audit log | Admin actions and settings changes, who/when/target/details, CSV export |
-| Users | List with role, consent and account state; add user; change role; disable/enable; reset password (see note) |
-| Settings | What is tracked, URL mode, exclusions, timing and retention, work hours and alerts, desktop app policy, call detection patterns, extension allowlist, reset to defaults |
-| Live times | Shown in the employee's or the admin's time zone, by choice |
-
-Note: once 2C Health login is live (Session 7), passwords belong to 2C Health. "Add user" then means activating a 2C account, and "Reset password" points to 2C Health instead of resetting here (Q18).
-
-### New admin actions added by this plan
-| Admin action | Session |
-| --- | --- |
-| Activity level on the Person timeline (Input lane, per record) and in Reports + CSVs; microphone calls with program name; Internet outages card on the Person page | S4 ✅ |
-| Settings: logoff warning length, microphone exemption cap, break reasons, activity level on/off | S5 ✅ |
-| Session audit tab: logins, logoffs, timeouts, lock/sleep, app killed, internet outages, with device and reason | S5 ✅ (Sessions page) |
-| Remote "end session" for a user, devices list per user, revoke a device | S5 ✅ (Person page, Computers card) |
-| "After hours" time in Reports (Q5) | S5 ✅ |
-| Watchdog / tamper events in alerts | S6 |
-| 2C role → admin mapping, break-glass admin | S7 |
-| EOD reports: view by day/person, missing reports, export; EOD cutoff setting | S8 |
-| Manual time: approve / reject | S8 |
-| Leave: enter, approve, view | S8 |
-| 2C sync: status, re-run, backfill a date range | S9 |
-| Groups (teams/roles), assign users, productive/neutral/unproductive app ratings per group | S10 |
-| Exports: CSV, XLSX and PDF on every report, timestamped | S10 |
-| New alert types: EOD missing, inactivity in work hours, sync failed, app killed | S5 ✅ (signed out for inactivity), S6 ✅ (app killed), S8, S9, S10 |
-| Server health: last backup, disk space, job status | S11 |
-| AI chat, scheduled AI summaries with approval (future) | S12 |
-
-## 3. Local storage: recommended stack (parked)
-
-> **Parked 10 Dec 2026:** data stays on each PC for now (section 1). The central stack below is kept for when central storage is approved.
->
-> **On-PC storage (proposed for Session L):** an embedded, encrypted **SQLite** file per Windows user in the app-data folder. Nothing to install, no server, no admin rights. Library `better-sqlite3-multiple-ciphers` (SQLCipher encryption; a native module, so the build must rebuild it for Electron). The random database key is protected with Windows DPAPI (Electron `safeStorage`), so only that Windows user can open it. Tables mirror today's collections (`activities`, `application_logs`, `browser_logs`, `calls`, `app_events`) plus `eod_reports` (one row per saved version, with the system snapshot) and `local_users`; client-generated ids stay, so an upload to a central server later remains possible. Rows are append-only (EOD versions added, never overwritten), with a daily retention cleanup (Q23). The current encrypted `queue.json` is imported on the first start of the new version. Settings come from `C:\ProgramData\Activity Monitor Pro\settings.json` (written by IT or the installer; read-only for users), falling back to built-in defaults. Why not keep the JSON queue: it is read and rewritten whole on every save and can't be queried, which is fine for a queue emptied every minute but not for months of history and EOD lookups.
-
-Product owner brief (pending decision): https://claude.ai/artifact/BfoGwjet9cBsifXmfREZtt
-
-"Locally" here means **one central server the company controls** (office machine, or a virtual server rented and managed by the company). Admins need to see every employee's data, so data can't live only on each PC.
-
-| Layer | Recommendation | Why |
+| Page | In the MVP | Notes |
 | --- | --- | --- |
-| Central database | **PostgreSQL 16** | Many PCs write at once; strong reporting SQL; JSONB for page/title lists; monthly table partitions keep a year of logs fast; a read-only role later for AI chat; mature backups |
-| API server | **Node.js + TypeScript (Fastify)**, typed SQL with **Drizzle ORM** and versioned migrations | Same language as today; reuses `packages/shared` types; small and fast |
-| Background jobs | **pg-boss** (job queue and cron stored in Postgres) | Replaces Cloud Functions schedules: summaries, presence/alerts, cleanup, 2C nightly sync. No extra service to run |
-| Live updates | **Server-Sent Events** from the API | Replaces Firestore listeners on the Team and Person pages |
-| Auth | 2C Health login → our own **JWT** (short access token + refresh token), roles in the database | Replaces Firebase Auth. Dev/break-glass local login until 2C APIs arrive |
-| Web hosting | **Caddy** (automatic HTTPS) serving the admin web, the API and `/updates` for desktop auto-update | Replaces Firebase Hosting |
-| Packaging | **Docker Compose** (postgres, api, caddy); also runs on a Windows server with Docker Desktop or WSL | One-command install and upgrade |
-| Backups | Nightly `pg_dump`, encrypted, kept 30 days, copied off the server; restore tested | Firebase did this for us; now we must |
-| Desktop offline store | Keep the existing DPAPI-encrypted queue. Move to **SQLite** (`better-sqlite3`) only if the self-service view needs offline history (decide in S10) | It works today; SQLite adds a native module to rebuild for Electron |
+| Platform (super admin) | Yes | Outside any tenant (default path `/platform`, Q27): create organizations, create / revoke client keys, create each organization's first admin |
+| Sign-in | Yes | Own admin accounts on the server |
+| Team | Yes | Live status (active, idle, paused, offline), "Doing now", day start, last seen, calls, team active time today |
+| Person | Yes | Day timeline, apps, websites with pages, window titles, calls, app events, idle and paused totals, 30-day chart, CSV |
+| **Daily Report (new)** | Yes | One row per user per day; columns Desktop activity · EOD report · 2C work session; filters single user, all users, date range; CSV |
+| Users | Yes | List, add, disable/enable; employee passwords belong to 2C Health (Q18) |
+| Settings | Yes | Everything the desktop reads: what is tracked, URL mode, exclusions, timing, retention, work hours, desktop policy, call patterns, break reasons |
+| Reports (range totals) | After the MVP | The Daily Report covers the MVP need |
+| Alerts | After the MVP | Offline / not started / inactivity / EOD missing / app killed / sync failed |
+| Audit log | After the MVP | Admin actions are already recorded by the server in the MVP; only the page waits |
 
-Why not SQLite on the server: it allows one writer at a time, can't be reached over the network without our API anyway, and makes backups, reporting and future AI queries harder. It would be fine below about 20 users, but PostgreSQL costs no more and won't need replacing later.
+## 3. Server stack
 
-What this replaces: Firebase Auth, Firestore, security rules (the API now enforces the same access rules, with tests), Cloud Functions and Hosting. Prototype Firebase data is not migrated (Q11: start clean); a one-off export script can be added if needed.
+| Layer | Choice | Why |
+| --- | --- | --- |
+| Hosting | **AWS** (existing account with BAA): container service + managed PostgreSQL | Already available and covered by the BAA |
+| Database | **PostgreSQL 16**, every table keyed by `tenant_id` | Multi-tenant in one database; strong reporting SQL; JSONB for page/title lists |
+| API | **Node.js + TypeScript (Fastify)**, typed SQL with **Drizzle ORM**, versioned migrations | Same language as today; reuses `packages/shared` |
+| Background jobs | **pg-boss** (queue and cron in Postgres) | Nightly 2C work-session import, retention cleanup; no extra service |
+| Live status | Heartbeat API; Server-Sent Events if polling is not enough | Replaces Firestore listeners on Team and Person |
+| Auth | Desktop: **client key** (identifies the organization) + employee credentials via the tenant login adapter (2C login API) → our **JWT** (short access + refresh token). Admins and super admins: own accounts, hashed passwords, roles in the database | Replaces Firebase Auth. Client keys are stored hashed; a key identifies an organization, it is not a password |
+| Web | Admin panel served under `/{tenant}`, API under `/api`, installer updates under `/updates` | One domain, the existing URL |
+| Desktop offline store | Keep the existing DPAPI-encrypted queue | It works; uploads now go to the API |
 
-## 4. Feature traceability ("Our app" column of the feature list)
+Standard data model for external data (`external_activities`): tenant, user, day, source, task, time spent (seconds), optional facility, source id (primary key with tenant, so re-imports don't duplicate). 2C's User Work Session report is the first source; a `sync_runs` table logs every import.
 
-Status: Done = in v0.2.0 (moves to the new server in S1–S3) · Partial · New. S# = the session that builds it.
+Removed: Firebase Auth, Firestore, security rules, Cloud Functions, Hosting (`functions/`, `firestore.rules`, rules tests). Prototype Firebase data is not migrated (Q11).
+
+## 4. Feature traceability
+
+Status: Done = built in an earlier session · MVP = built in the MVP (session id from section 6) · After MVP.
 
 ### Session requirement 1: credential login with automatic logoff on inactivity
-| Sub-feature | Priority | Status | S# |
-| --- | --- | --- | --- |
-| Username and password login via 2C Health (users and admins) | Must | New | S7 (local login in S1) |
-| OS-level idle detection (system last-input time) | Must | Done | — |
-| Idle threshold set by admin | Must | Done | — |
-| Warning countdown with "Still here" (60 s) | Must | Done (S5): topmost on every monitor | S5 |
-| Call and meeting exemption (microphone in use, capped) | Should | Done (S5): every kind of call, admin cap | S4 detect ✅, S5 exempt ✅ |
-| Idle time discarded back to the last input on logoff | Must | Done (S5) | S5 |
-| Logoff on sleep, lid close, OS lock, user switch | Must | Done (S5); user switch shows as lock | S5 |
-| Sync before logoff | Must | Done (S5): every sign-out, offline-safe | S5 |
-| Audit log of login, logoff, timeout (time, device, reason) for admins and employee | Must | Done (S5): Sessions page; employee sees own in the timer window | S5 |
+| Sub-feature | Priority | Status |
+| --- | --- | --- |
+| Login with 2C Health credentials, verified by the server | Must | MVP (Server-Session 2, Client-Session 1) |
+| OS-level idle detection, admin threshold | Must | Done |
+| Warning countdown with "Still here" (60 s), topmost on every monitor | Must | Done (Session 5) |
+| Call and meeting exemption (microphone in use, capped) | Should | Done (Sessions 4, 5) |
+| Idle time discarded back to the last input on logoff | Must | Done (Session 5) |
+| Logoff on sleep, lid close, OS lock, user switch | Must | Done (Session 5) |
+| Upload before logoff, offline-safe | Must | Done (Session 5); target changes to the API (Client-Session 2) |
+| Audit list of login, logoff, timeout (time, device, reason) | Must | Done (Session 5); employee view kept, admin Audit page after MVP |
 
 ### Session requirement 2: login window stays on top after logout
-| Sub-feature | Priority | Status | S# |
-| --- | --- | --- | --- |
-| Always-on-top login window, re-asserted on a timer | Must | Done (S6) | S6 |
-| Cover every monitor, hot-plugged monitors too | Must | Done (S6): login window + reminder per monitor | S6 |
-| True workstation block | Could | Won't build (remind only) | — |
-| Watchdog restarts the app if killed + tamper log | Should | Done (S6) | S6 |
-| Accessibility | Must | Done (S6): login, consent, reminders | S6 |
-| Password field protection (hidden from capture/sharing) | Must | Done (S6) | S6 |
+| Sub-feature | Priority | Status |
+| --- | --- | --- |
+| Always-on-top login window on every monitor, hot-plug handled | Must | Done (Session 6) |
+| Watchdog restarts the app + "app killed" event | Should | Done (Session 6) |
+| Accessibility; password field hidden from capture | Must | Done (Session 6) |
+| True workstation block | Could | Won't build (remind only) |
 
 ### Parity checklist
-| Feature | Priority | Status | S# |
-| --- | --- | --- | --- |
-| Interactive timer (start on login, pause, stop), nothing captured while paused | Must | Done (S5) | S5 (EOD on Stop in S8) |
-| Linux / Chrome app | Could | Won't build (Windows only); browser extension exists | — |
-| App and website usage, domain level | Must | Done | — |
-| Page and window titles | Avoid (list) | Done, **kept on by decision**; per-app exclusion kept | — |
-| Activity level (active seconds per minute) | Should | Done (S4) | S4 |
-| Idle detection and inactivity alerts | Must | Partial: idle engine and "signed out for inactivity" alert done (S5) | S5 ✅, S10 |
-| Meeting detection by microphone in use | Should | Done (S4) | S4 |
-| Internet connectivity report | Should | Done (S4): outages on the Person page | S4 |
-| Unusual activity detection | Could | New | S12 |
-| Manual time entry, labelled | Must | New | S8 |
-| Break tracking / leave tracking | Must | Partial: breaks with reasons done (S5); leave in S8 | S5 ✅ / S8 |
-| Export CSV, XLS, PDF, timestamped | Must | Partial (CSV) | S10 |
-| Timeline report | Must | Done | S10 adds 2C data |
-| Individual and team dashboards (employee sees what the manager sees) | Must | Partial | S10 |
-| Executive dashboard | Could | New | S12 |
-| Productive/unproductive app ratings by group | Should | New | S10 |
-| Scheduled AI summaries, human approval | Could | New | S12 |
-| Employee self-service view | Must | Partial | S10 |
-| Audit logs in the base product | Must | Done (admin actions; sessions added in S5) | S5 ✅ |
-
-### Meeting items
-| Item | Status | S# |
+| Feature | Priority | Status |
 | --- | --- | --- |
-| Nightly pull of yesterday's 2C Health data | New | S9 |
-| End of Day report | New | S8 |
-| Combined desktop + 2C record | New | S10 |
-| Admin AI chat | New (future) | S12 |
+| Timer (start on login, pause with reason, stop), nothing captured while paused | Must | Done (Session 5) |
+| App and website usage, page and window titles | Must | Done |
+| Activity level, microphone meetings, internet outages | Should | Done (Session 4) |
+| Employee-written EOD with activity reference; EOD check at sign-out | Must | MVP (Client-Session 3) |
+| Daily Report merging desktop, EOD and 2C data | Must | MVP (Server-Session 6, Server-Session 7) |
+| Team and individual dashboards | Must | MVP (Server-Session 5) |
+| Export CSV | Must | MVP (Server-Session 7); XLSX/PDF after MVP |
+| Inactivity and offline alerts | Must | After MVP |
+| Manual time entry, labelled / approval | Must | After MVP |
+| Leave tracking | Must | After MVP |
+| Productive/unproductive app ratings by group | Should | After MVP |
+| Automatic mapping of activity to tasks | Should | After MVP (11 Dec meeting's key challenge; MVP shows the sources side by side) |
+| Unusual activity detection, executive dashboard, AI summaries/chat | Could | After MVP |
+| Linux / Chrome app | Could | Won't build (Windows only) |
 
-## 5. Other architecture decisions
+## 5. Architecture notes
 
-1. **One idle engine:** at the admin threshold a topmost warning shows a 60 s countdown with **Still here**. At zero: cut the session back to the last input, flush the queue, write a `timeout` session event, show the login window. Lock, sleep, lid close and user switch end the session at once. An active microphone (Windows `CapabilityAccessManager\ConsentStore\microphone`) postpones logoff up to an admin cap.
+1. **One idle engine:** at the admin threshold a topmost warning shows a 60 s countdown with **Still here**. At zero: cut the session back to the last input, flush the queue, write a `timeout` session event, show the login window. Lock, sleep, lid close and user switch end the session at once. An active microphone postpones logoff up to an admin cap.
 2. **Activity level:** sample "any input since last check" every second; store active seconds per minute on each session.
-3. **Session events table:** login, logoff, timeout, lock, sleep, user switch, app killed, connectivity lost/restored, with device id, name and reason. Employees read their own rows; admins read all.
+3. **Session events:** login, logoff, timeout, lock, sleep, user switch, app killed, connectivity lost/restored, with device id, name and reason.
 4. **Watchdog:** a per-user Windows Scheduled Task (no admin rights) restarts the app; an unclean previous exit is logged as `app_killed`.
-5. **2C sync:** nightly pg-boss job through a `TwoCHealthClient` adapter; source ids as primary keys, so re-runs don't duplicate; `sync_runs` log; admin backfill.
-6. **Ingestion is idempotent:** the desktop keeps generating record ids; the API inserts with `ON CONFLICT DO NOTHING`. Daily summaries are updated in the same transaction, so each record is counted exactly once.
-7. **Secrets** (2C token, JWT keys, AI key) in the server's environment file, outside the repo, readable only by the service.
+5. **Ingestion is idempotent:** the desktop keeps generating record ids; the API inserts with `ON CONFLICT DO NOTHING` per tenant.
+6. **Tenant isolation:** the desktop's tenant comes from its client key (before login) and then from its token; admins' from the URL path + admin token; only the super admin works across tenants. Every query is scoped by `tenant_id`; API tests prove one tenant cannot read another's rows.
+7. **Login adapters:** a `TenantLoginAdapter` interface; `TwoCHealthLoginAdapter` first. A `WorkSessionSource` interface for external data; 2C mock first, real API when delivered.
+8. **Only common fields:** nothing tenant-specific (such as 2C roles) goes into the shared schema or the report.
+9. **Secrets** (2C tokens, JWT keys) in AWS-managed secrets, never in the repo or the desktop app.
 
 ## 6. Sessions
 
-> **Status 10 Dec 2026 (updated in Session T): local-only desktop app (section 1).** Order: **Session 6 ✅ → Session 4 ✅ → Session 5 ✅ → Session T ✅ → Session L (local-only mode) → Session 8 (local EOD) → Session 7 (2C login, when the API arrives) → Session 11 (release)**. Session 10 shrinks to the employee's own view. **Parked until central storage is approved:** Sessions 1, 2, 3 and 9, the admin parts of 8 and 10, and the S5 remote actions. Until Session L the desktop still syncs to Firebase `desktop-activity` (Spark plan, so no Cloud Functions; rules deployed in Session T).
+> **Status 14 Dec 2026: MVP plan (13 Dec).** Finished: Sessions 0, 4, 5, 6, T. The old Sessions 1–3 and 7–12 and the local-only Session L are replaced by the MVP sessions below; what they held that is not in the MVP is listed under "After the MVP". MVP sessions are numbered 1, 2, 3… per track, in the order they run: **Server-Session 1–8** (Dev 1), **Client-Session 1–5** (Dev 2) and **DevOps 1** run in parallel, then **Test 1–4**. (The [MVP plan doc](https://claude.ai/artifact/MY61USgqJSRkffCBa5swih) for the product owner uses the short forms S1, C1, D1, T1 for the same sessions.) Earlier sessions keep their old names: "Session 4" etc. A session = one feature written and tested by Claude Code, reviewed by a developer, about half a day.
 
-Each session ends with tests and typecheck passing, a summary in `docs/SESSION_LOG.md`, and the next session's prompt. Pushing happens only on request (`CLAUDE.md`).
+Each session ends with tests and typecheck passing, a summary in `docs/SESSION_LOG.md`, and the next session's prompt. Pushing happens only on request (`CLAUDE.md`). The two tracks meet only at the [API contract](API_CONTRACT.md): the server implements it, the desktop calls it, and a change to it is agreed by both developers first.
 
-### Session 0: Discovery and plan ✅
-- [x] Meeting notes, feature list, codebase review; plan, working rules, session log
-- [x] Answers to Q0 (local storage), Q1, Q2, Q4, Q14 recorded
+### Finished
+- [x] Session 0: Discovery and plan
+- [x] Session 4: Tracking engine (activity level, microphone calls, internet outages, URLs/titles, exclusions)
+- [x] Session 5: Timer, breaks, automatic logoff and session audit
+- [x] Session 6: Always-on-top login window and watchdog
+- [x] Session T: rules tests, rules deployed, installer built, local-only plan (now replaced)
 
-### Session 1: Server foundation (parked: central storage)
-- [ ] `apps/server`: Fastify + TypeScript, Drizzle schema and migrations for users, settings, activities, application_logs, browser_logs, calls, app_events, daily_summaries, alerts, audit_logs
-- [ ] `docker-compose.yml` for development (postgres + api)
-- [ ] Auth: local login (dev and break-glass admin), JWT access + refresh tokens, role checks; `TwoCHealthClient` interface with a mock
-- [ ] Batch ingestion endpoint (idempotent), settings read/write, profile/status/heartbeat endpoints
-- [ ] Authorization tests porting every case of `tests/rules/firestore.rules.test.mjs`
+### DevOps 1: AWS environment and URL (DevOps, 14–18 Dec)
+- [ ] AWS container service, PostgreSQL with encryption at rest, backups, monitoring, secrets
+- [ ] Existing URL: DNS, HTTPS, routing of `/api`, `/{tenant}`, `/updates`
+- [ ] Deploy pipeline from `main` to a test environment, then production
+- Until done, the test server runs on a temporary AWS address
 
-### Session 2: Server jobs and admin API (parked: central storage)
-- [ ] Daily summaries updated on ingest (exactly once), presence check and offline / not-started alerts, retention cleanup, audit logging (pg-boss)
-- [ ] Admin endpoints for every query the admin panel uses today (team, person day, range reports, alerts, audit, users, settings)
-- [ ] Live updates over SSE (team status, current activity)
-- [ ] Port `functions/src/logic.ts` tests; API tests for each endpoint
+### Server-Session 1: Foundation (Dev 1, 14 Dec)
+- [ ] Contract files, first thing in the session (Dev 2 builds against them): `packages/shared/src/records.ts` (record shapes, `OrgSettings`, `SessionEndReason`, `UserStatus` moved unchanged from `types.ts`, no Firebase import; `types.ts` re-exports them so existing imports keep working) and `packages/shared/src/api.ts` (request/response types from the [API contract](API_CONTRACT.md))
+- [ ] `apps/server`: Fastify + TypeScript, Drizzle schema and migrations: tenants, client_keys, users (with external user id per tenant), devices, activities, application_logs, browser_logs, calls, app_events, eod_reports (one row per saved version), external_activities, sync_runs, settings, admin_users, audit_logs
+- [ ] Every tenant table keyed by `tenant_id`; 2C Health seeded as tenant 1 with one client key, plus one super admin account (seed script; the key and password are printed once, never committed)
+- [ ] Carry-over from Sessions 4–6: `activities.active_sec` + `active_minutes`, `calls.app` and provider `other`, internet event types, `app_events.device_id` / `device_name`, the session event types, `app_killed`
+- [ ] `docker-compose.yml` for local development (postgres + api)
 
-### Session 3: Switch the apps to the server and deploy (parked: central storage)
-- [ ] Desktop: sync, auth, settings and heartbeat use the API (queue unchanged)
-- [ ] Admin web: replace `core/data.ts`, `core/live.ts`, `core/firebase.ts` and the callables with an API client; pages unchanged
-- [ ] **Admin parity checklist (section 2) passes**
-- [ ] Remove the Firebase dependencies, rules, functions and hosting config
-- [ ] Production compose with Caddy (HTTPS), nightly encrypted backups, `/updates` for desktop auto-update; server install guide
-- [ ] Desktop 0.3.0 pointed at the server URL
-
-### Session 4: Tracking engine ✅
-- [x] Activity level (active seconds per minute) on each session; shown on the admin timeline and reports (`activeSec` + `activeMinutes` on app/browser/call `activities`; `trackers/activitySampler.ts`)
-- [x] Microphone-in-use detection → call sessions with `detectedBy: 'microphone'` (`trackers/microphone.ts`; provider `'other'` + program name for non-Zoom/RingCentral programs)
-- [x] Internet connectivity periods → events and an outage view on the person page (`internet_lost` / `internet_outage` app events; `trackers/connectivity.ts`)
-- [x] Titles and URLs recorded as today (Q19: full URLs); per-app exclusion kept and verified with tests (excluded browsers are no longer read at all)
-- [x] Manual test checklist: [docs/manual-tests/session-4-tracking-engine.md](manual-tests/session-4-tracking-engine.md) (not yet run, see open items)
-
-### Session 5: Timer, breaks, automatic logoff and session audit ✅
-- [x] Desktop main window: visible timer (starts on login), **Pause** with reason / **Resume**, **Stop / Sign Out** (EOD hook added in S8). Old dashboard and Settings page removed (self-service view returns in S10) (`renderer/src/pages/Timer.tsx`, `main/dayTimer.ts`)
-- [x] Idle engine with warning window, Still here, logoff, idle time discarded; immediate logoff on lock/sleep/lid/user switch; capped call exemption (the cap lives in the idle engine, for every kind of call; `isMicCall` removed). Warning window topmost on every monitor with content protection, built like the S6 reminder windows; logoff hands over to the S6 sign-in guard (`main/idleEngine.ts`, `main/warningGuard.ts`, `renderer/src/Warning.tsx`)
-- [x] Flush before every logoff (works offline): records closed into the queue, queue written to disk at once, upload tried for up to 8 s
-- [x] Session events with device (`deviceId` / `deviceName` on every `app_events` row; `main/device.ts`); admin **Sessions** page; employee sees their own ("My sessions today" in the timer window)
-- [x] Admin: new settings (warning length, call cap, break reasons, activity level on/off), remote end session (all computers or one), computers per user with remove / allow again, "signed out for inactivity" alert. Activity level off stops the `ActivitySampler` and leaves `activeSec` off the records
-- [x] Sessions page includes the S4 `internet_lost` / `internet_outage` events
-- [x] Idle engine tests with a fake clock (`main/idleEngine.test.ts`, 13 tests)
-- [x] Q5: "after hours" time in Reports (stat, columns, CSVs)
-- [x] Manual test checklist: [docs/manual-tests/session-5-timer-idle-logoff.md](manual-tests/session-5-timer-idle-logoff.md) (not yet run, see open items)
-
-### Session T: Hardware tests and deployment (interim, while S1 and S7 are blocked) ✅ (manual tests moved to open items)
-- [x] Deploy the S4 + S5 Firestore rules and indexes to `desktop-activity` (`npm run deploy:rules`, 10 Dec 2026)
-- [x] ~~Deploy the S5 Cloud Functions~~: **not possible and dropped.** `desktop-activity` is on the Spark plan (Functions need Blaze), and no functions were ever deployed there. Firebase goes away in Session L, so it was not upgraded
-- [x] Install Java 11+ (Temurin 21) and the Firebase CLI (15.39); run `npm run test:rules`: 11/11 pass, rules unchanged (the script needed a file glob for Node 24)
-- [x] Build the installer (`npm run dist:desktop`, 10 Dec 2026)
-- [ ] ~~Run the S6, S4 and S5 manual checklists~~: **moved to open items** ("Manual hardware tests"). The first S6 run tested an old pre-S6 build by mistake (the installer had not replaced it), so its results were discarded
-- [x] Plan changed to the local-only direction (section 1, Session L, CLAUDE.md)
-
-### Session L: Local-only mode (new, 10 Dec 2026)
-- [ ] Records stay on the PC: the encrypted queue becomes a permanent local store (or SQLite, decide here), kept for a set number of days (Q23), per Windows user; nothing uploads
-- [ ] Settings come from a settings file shipped with the installer (Q21) instead of `settings/main`; same fields and defaults as today
-- [ ] Temporary local sign-in until the 2C login API arrives (S7), keeping the S6 sign-in window, consent and S5 sign-out flow
-- [ ] Remove Firebase (Auth, Firestore sync, rules, functions, hosting) and the admin web app; remove S5 remote end-session / removed-computer handling from the desktop (parked with central storage)
-- [ ] New update channel for the installer (Q22)
-- [ ] Employee's own history in the timer window (sessions, worked time per day) reads the local store
-
-### Session 6: Always-on-top login window and watchdog ✅
-- [x] Topmost login window on every monitor, re-asserted, hot-plug handled, remind only (`apps/desktop/src/main/loginGuard.ts`)
-- [x] Content protection on the login, consent and reminder windows; accessibility (focus, screen readers, high contrast, keyboard). The S5 warning window must reuse it (see S5)
-- [x] Per-user Scheduled Task watchdog (`watchdog.ts`), created by the installed app after consent (Q17) instead of by the installer, so it has the right exe path; both installers delete it on uninstall. `app_killed` tamper event (`runState.ts`) and alert; clean uninstall
-- [x] Manual test checklist written: [docs/manual-tests/session-6-login-window-watchdog.md](manual-tests/session-6-login-window-watchdog.md) (not yet run on hardware, see open items)
-
-### Session 7: 2C Health authentication
-Blocked on Imran: login API, response format, user id field, test accounts, and whether the desktop can call it directly (Q20).
-- [ ] Desktop calls the 2C login API directly (`TwoCHealthClient` in the desktop main process); local records keyed by 2C user id; replaces the temporary local sign-in from Session L
+### Server-Session 2: Logins (Dev 1, 15 Dec)
+- [ ] Client keys: `GET /api/v1/client/config` resolves the organization from the `X-Client-Key` header and returns its configuration; unknown or revoked keys are refused
+- [ ] Employee login: desktop (client key + credentials) → server → `TwoCHealthLoginAdapter` (2C login API) → user created or mapped → JWT access + refresh tokens
 - [ ] Sign-in failures handled (wrong password, 2C unreachable, rate limited), with session events
-- Parked with central storage: role mapping (Q9), admin web login, Users page (Q18)
+- [ ] Admin accounts: own login, hashed passwords, roles (`super_admin`, `admin`), 1 emergency account; tenant from the URL path
+- [ ] Tenant isolation tests
 
-### Session 8: EOD report, manual time and leave
-Local-only (10 Dec 2026); can be built before the 2C login API arrives.
-- [ ] EOD on Stop / Sign out: the system fills it in from the day's record (signed in/out, worked time, breaks with reasons, idle sign-outs, apps and websites with time and titles, calls, outages). The employee adds tasks with time spent, roadblocks and plan for tomorrow, and can **edit, add or remove anything**
-- [ ] Saved to a local folder the user picks (PDF + CSV; remembered for next time); sign-out continues after saving (whether it can be skipped: Q24)
-- [ ] The app keeps the day's tracked record and **every saved EOD version** in the local store, so the system record stays next to the edited report; past EODs can be reopened and saved again
-- [ ] Manual time entry, labelled "manual", inside the EOD
-- Parked with central storage: admin EOD page, approval of manual time (Q16), leave, `eod_missing` alert (Q7), Google Sheet import (Q8), editing cutoff (Q6)
+### Server-Session 3: Desktop-facing APIs (Dev 1, 16 Dec)
+- [ ] Idempotent batch upload of activity and events; heartbeat / live status
+- [ ] Settings per tenant (same fields and defaults as today)
+- [ ] EOD: create or edit for any of the last 7 days (older days read-only), every version kept, "is today's EOD done" check
+- [ ] The employee's own day (`GET /api/v1/me/days/{day}`): apps, sites, calls, timeline and totals, used as the reference beside the EOD editor
+- [ ] Admin actions written to `audit_logs`
 
-### Session 9: 2C Health nightly sync (parked: central storage)
-Blocked on Imran: data endpoints, service token, sample responses.
-- [ ] Nightly job + admin backfill, idempotent `external_activities`, `sync_runs`, failure alert
-- [ ] Field allowlist; tests with recorded sample responses; admin sync status panel
+### Server-Session 4: Admin panel on the server (Dev 1, 17 Dec)
+- [ ] Replace `core/data.ts`, `core/live.ts`, `core/firebase.ts` and the callables with an API client; pages unchanged
+- [ ] Routing under `/{tenant}`; admin sign-in against the server
 
-### Session 10: Dashboards, reports and exports
-> Local-only (10 Dec 2026): only the **employee's own view** (day / week / month from the local store, with CSV/PDF export) is built now. Team dashboards, 2C items, groups and ratings are parked with central storage.
+### Server-Session 5: Core admin pages on server data (Dev 1, 17–18 Dec)
+- [ ] Team, Person, Users, Settings working on server data (section 2)
 
-- [ ] Combined daily summaries (desktop + 2C + manual + EOD claimed vs tracked)
-- [ ] Employee self-service view (same data as the manager sees), opened from the desktop app
-- [ ] Team dashboard and timeline with 2C items; inactivity alerts in work hours
-- [ ] Groups and productive/neutral/unproductive ratings per group
-- [ ] CSV, XLSX and PDF exports with generated-at and generated-by stamps
+### Server-Session 6: 2C work-session import (Dev 1, 18 Dec)
+- [ ] `WorkSessionSource` interface; 2C mock with the agreed format; conversion to `external_activities` (task, time spent, facility)
+- [ ] Nightly pg-boss job + manual re-run for a date range; `sync_runs` log
+- [ ] Real 2C API connected when Imran delivers it (about 1 session, separate)
 
-### Session 11: Hardening and release 1.0
-> Local-only (10 Dec 2026): the load test becomes "a month of local data on one PC"; API security review, backup restore and server health page are parked.
+### Server-Session 7: Daily Report (Dev 1, 21–22 Dec, 2 sessions)
+- [ ] One row per user per day: Desktop activity · EOD report · 2C work session
+- [ ] Filters: single user, all users, date range; CSV export
 
-- [ ] Load test (a month of data, all users), security review of the API, restore-from-backup drill
-- [ ] Final consent text (titles, URLs, activity level, microphone in use, no screen capture), `CONSENT_VERSION` bump
-- [ ] Server health page for admins; installer, code signing if available, release notes, README
+### Server-Session 8: Platform area for the super admin (Dev 1, 21–22 Dec)
+- [ ] Super admin sign-in at `/platform` (Q27)
+- [ ] Organizations: list, create (name, URL slug, login method), disable
+- [ ] Client keys per organization: create (shown once, stored hashed), list (last 4 characters, created, last used), revoke
+- [ ] Create an organization's first admin account
+- [ ] Every action written to `audit_logs`
 
-### Session 12 (future): AI and extras
-- [ ] Admin AI chat (read-only database role, aggregate tools, audit log)
-- [ ] Scheduled AI summaries / pre-payroll checks with human approval
-- [ ] Unusual activity detection (review only); executive dashboard
+### Client-Session 1: Desktop server client and login (Dev 2, 14–15 Dec)
+- [ ] API client in the main process; login through the server, keeping the Session 6 sign-in window, consent and Session 5 sign-out flow
+- [ ] Tokens stored with DPAPI (`safeStorage`)
+- [ ] Client key read from the install config (Q28); `GET /client/config` loads the organization and its settings; no or revoked key → a clear "this computer is not set up for an organization" screen
+
+### Client-Session 2: Upload and Firebase removal (Dev 2, 16 Dec)
+- [ ] Encrypted queue uploads to the API in batches every 60 s (setting), retries, offline-safe flush before logoff
+- [ ] Remove Firebase from the desktop, `functions/`, rules and hosting config; remove the Session 5 remote end-session / removed-computer handling (after MVP)
+
+### Client-Session 3: EOD in the desktop (Dev 2, 17–18 Dec, 2 sessions)
+- [ ] EOD editor: tasks with time spent, roadblocks, plan for tomorrow; the day's apps, sites, calls and timeline shown beside it
+- [ ] Saved to the server, versions kept; the EODs of the last 7 days can be opened and edited (missing ones written late); older days read-only
+- [ ] Stop / Sign out checks that today's EOD is done and opens the editor if not; no sign-out reason. Automatic sign-outs don't wait for it
+
+### Client-Session 4: Installer and updates (Dev 2, 21 Dec)
+- [ ] Each build gets its own version number (e.g. 0.3.0-test.1), so a stale install is noticed
+- [ ] The installer takes the organization's client key (Q28); update channel served from `/updates`
+- [ ] Code signing once the certificate arrives
+
+### Client-Session 5: Fixes from review (Dev 2, 22 Dec)
+
+### Test 1: Hardware tests on real PCs (Dev 2, 23–24 Dec)
+- [ ] The Session 6, 4 and 5 checklists in `docs/manual-tests/` plus the new login, upload and EOD flows (see open items)
+
+### Test 2: End-to-end, security and patient-data review (both, 28–31 Dec)
+- [ ] Desktop → server → admin panel on the test environment; tenant isolation; PHI handling (encryption, access logging, retention); fixes
+- [ ] Final consent text (titles, URLs, activity level, microphone in use, data sent to the company's server, no screen capture), `CONSENT_VERSION` bump
+
+### Test 3: Pilot (both + 3–5 employees, 4–8 Jan 2027)
+
+### Test 4: Go-live (both + DevOps, 11–13 Jan 2027)
+- [ ] Fixes from the pilot, production deploy, restore-from-backup check, admin guide, release notes, README
+
+### After the MVP
+- Alerts page (offline, not started, inactivity in work hours, EOD missing, app killed, sync failed) and Audit log page
+- Range Reports page, XLSX and PDF exports with generated-at / generated-by stamps
+- Second tenant (e.g. Cenexa) with its own login adapter and work-session source
+- Automatic mapping of desktop activity to tasks
+- Manual time entry and approval, leave
+- Groups and productive/neutral/unproductive app ratings
+- Remote "end session" and device revoke (built in Session 5 against Firebase; port to the server)
+- Employee self-service view of past days
+- AI chat, scheduled AI summaries with approval, unusual activity detection, executive dashboard
 
 ## 7. Open items
 
@@ -287,58 +249,39 @@ Blocked on Imran: data endpoints, service token, sample responses.
 
 | # | Question | Proposed default | Needed by |
 | --- | --- | --- | --- |
-| Q0a | Where does the server run: an office machine, or a virtual server the company rents? Remote staff must reach it over the internet: which domain name? | Rented Linux VM with Docker, domain like `activity.<company-domain>`, HTTPS by Caddy | S3 |
-| Q0b | Who looks after the server (updates, backups, disk)? | Fahad's team; backups copied to a second location nightly | S3 |
-| Q6 | EOD editable after submitting? Until when? | Until 12:00 the next day | S8 |
-| Q7 | Alert when an EOD is missing? | Yes, next morning | S8 |
-| Q8 | Import past EOD rows from the Google Sheet? | One-time CSV import if the format is stable | S8 |
-| Q9 | Which 2C Health roles become admins? | List in Settings; nobody by default | S7 |
-| Q10 | Keep a break-glass local admin? | Yes, one account | S1 |
-| Q11 | Migrate prototype Firebase data or start clean? | Start clean | S3 |
-| Q12 | Which 2C data beyond call logs? | Call logs first | S9 |
-| Q15 | One company or several clinics (orgs)? | One org; schema keeps `org_id` | S1 |
-| Q16 | Manual time needs admin approval? | Yes | S8 |
-| Q18 | After 2C login: "Add user" = activate a 2C account; "Reset password" removed (done in 2C Health). OK? | Yes | S7 |
-| Q20 | Can the desktop call the 2C login API directly, without a secret service token in the app? (Imran) | Yes, user credentials only; if a secret is needed, a small 2C-side proxy is required | S7 |
-| Q21 | Who sets the settings file (idle time, warning, call cap, break reasons, exclusions, work hours), and per PC or one for all? | IT, one file for all, shipped with the installer; changed by a new installer or a file in `ProgramData` | L |
-| Q22 | Where do installer updates come from now that Firebase Hosting goes? | A company file share or GitHub Releases (private), checked at start | L |
-| Q23 | How long are records and EODs kept on the PC? | 90 days of records (as today); EODs kept until the user deletes them | L |
-| Q24 | Can the employee skip the EOD and still sign out (e.g. at an automatic sign-out)? | Stop / Sign out requires it; automatic sign-outs don't, and the EOD is offered at the next sign-in that day | S8 |
+| Q27 | Path of the super admin's Platform area on the existing URL | `/platform` (reserved: no organization may use that slug, nor `api` or `updates`) | Server-Session 8 |
+| Q28 | How does the client key reach each PC? | One installer for everyone; the key is set at install (installer option / command-line switch for IT) and written to `C:\ProgramData\Activity Monitor Pro\client.json`; if missing, the app asks for it once on first start | Client-Session 1, Client-Session 4 |
+| Q29 | Real 2C work-session API: endpoint, sample response, service credential, delivery date (Imran) | Mock data for now (Q25); connect when delivered (about 1 session) | Go-live |
 
-Answered on 10 Dec 2026: Q0 (local storage → self-hosted PostgreSQL), Q1 (timer starts on login), Q2 (Stop = EOD then sign out), Q4 (active seconds per minute), Q14 (titles recorded), Q17 (watchdog task on personal PCs: yes, with consent and clean uninstall; consent text updated, `CONSENT_VERSION` 2). Q19 answered in Session 4: full URLs by default, as today. Q3, Q5 and Q13 answered in Session 5 (the proposed defaults; see section 1).
+Answered on 10 Dec 2026: Q0, Q1, Q2, Q4, Q14, Q17. Session 4: Q19. Session 5: Q3, Q5, Q13. Answered on 14 Dec 2026: Q8 (no import of past EODs from the Google Sheet), Q11 (start clean, no Firebase data migrated), Q24 (EOD stored on the server; the employee can create or edit the EOD of the last 7 days, so automatic sign-outs don't wait for it), Q25 (work on mock 2C work-session data for now), Q26 (a super admin creates organizations and a client key for each; the desktop identifies its organization with the key and loads its configuration from the server). Answered in the MVP plan (13 Dec 2026): Q0a/Q0b (AWS with BAA, existing URL, DevOps), Q6 (EOD edit window; changed on 14 Dec to the last 7 days, Q24), Q7 (EOD-missing alert: after the MVP, with the Alerts page), Q9 (no 2C role mapping; admins have own accounts), Q10 (one emergency admin account), Q12 (2C User Work Session report), Q15 (multi-tenant, 2C Health first), Q16 (manual time after the MVP), Q18 (employee passwords belong to 2C; admins have own accounts), Q20 (the server calls the 2C login API), Q21 (settings from the server), Q22 (updates served from `/updates` on the existing URL), Q23 (raw activity kept 90 days).
+
+### Still to provide (by 31 Dec 2026)
+- Names of the 2 admin accounts for 2C Health (product owner)
+- Names of the 3–5 pilot employees (product owner)
+- Code-signing certificate (product owner)
 
 ### Follow-ups from finished sessions
-- **Manual hardware tests (from Session T, not yet run):** the S6, S4 and S5 checklists in `docs/manual-tests/`. First:
-  1. Quit every "Activity Monitor Pro" process.
-  2. Install the current build.
-  3. Check that the installed bundle is the new one: the app log shows `[guard]` lines, and `%LOCALAPPDATA%\Programs\Activity Monitor Pro\resources\app.asar` has today's build time.
-  The first attempt ran on a pre-S6 build: C1–C3 (window covered by full-screen apps), D1 (Snagit captured the sign-in window) and F2 (password not cleared) "failed" there, and those features are not in that build. **Retest C1, D1 and F2 first.** If Snagit still captures while Snipping Tool shows black, document it as a Snagit limitation. Admin-portal and Cloud Functions steps (S6 G3, S5 B9, F1–F6, F9–F10, S4 A3–A4) are N/A (local-only). Best run after Session L, on the local-only build. Tests needing extra hardware: second monitor (S6 B, S5 B7), second PC for RDP (S6 E), laptop (lid, battery), non-admin account (S6 G12), Teams/Zoom (S4 B, S5 C).
-- **Test builds need their own version number:** every build is 0.2.0, so a stale install is hard to notice (this caused the Session T mix-up). Give test builds a distinct version (e.g. 0.2.1, 0.3.0-test.1) from Session L on.
-- **No Cloud Functions on `desktop-activity` (found in Session T):** the project is on the Spark plan and functions were never deployed, so on the live project user management, daily summaries, alerts, audit log, offline marking, cleanup and the S5 remote actions have never worked. Decided not to upgrade to Blaze: Firebase is removed in Session L. The S5 rules and index **were** deployed (10 Dec 2026), so S5 sign-out events are accepted.
-- **Rules tests run (Session T):** `npm run test:rules` passes 11/11 with Temurin 21 and firebase-tools 15.39. firebase-tools warns that v16 will need Java 25; irrelevant once Firebase is removed in Session L.
-- **Consent re-acceptance (S5):** `CONSENT_VERSION` is now 4 (automatic sign-out, computer name), so everyone sees the consent notice once more.
-- **Queued records of a signed-out user:** records wait in the encrypted queue until the same user signs in again on that PC (unchanged from before, but sign-outs are now frequent). Local-only (Session L): nothing uploads any more, so this goes away; the local store stays per Windows user.
-- **Backend carry-over items below are parked** with central storage (10 Dec 2026); they apply only if Sessions 1–3 return.
-- **Backend carry-over (S5):** the S1 schema needs `app_events.device_id` / `device_name` and the six new event types (or a `session_events` table), a `devices` table (user, device id, name, first/last seen, revoked), and remote end-session requests; S2 ingest raises the `inactive_logoff` alert and can store after-hours seconds in daily summaries; the API enforces that only admins end sessions or revoke devices.
-- **Unused desktop dependency:** `recharts` is no longer used by the desktop app (the dashboard was removed); remove it when the lockfile is next touched.
-- **S4 manual tests:** part of "Manual hardware tests" above. Most important: B6 (a program that crashes during a call must not leave a microphone call open forever).
-- **Consent re-acceptance:** `CONSENT_VERSION` went from 1 to 2 in S6 (watchdog sentence) and to 3 in S4 (activity level, microphone use, internet drops), so every employee sees the consent notice once more. S11 bumps it again for the final text.
-- **Backend carry-over:** the `app_killed` alert is a Firestore trigger (`onAppEventCreated`) for now; port it to the server ingest path in S2 (alert on `app_events` rows of type `app_killed`).
-- **Backend carry-over (S4):** the S1 schema needs `activities.active_sec` + `active_minutes` (int array), `calls.app` and provider `'other'`, and the two internet event types. S2 daily summaries should add input seconds for app/browser rows; Firebase summaries were left unchanged (Reports compute activity level from raw `activities`). S3: point `CONNECTIVITY_PROBE_URL` (`trackers/internetProbe.ts`) at the server's health URL.
-- **Microphone in Store apps:** Store apps are reported by package name (e.g. `msteams`). Exclusion works with the package name, or with the exe names listed in `PACKAGE_EXES` (`trackers/microphone.ts`, Teams and WhatsApp for now). Add others if admins need them.
-- **Watchdog startup cost:** every 5 minutes the task starts a second copy that exits at once (single-instance lock). If that is noticeable on slow PCs, consider a tiny launcher exe in S11.
+- **Manual hardware tests (from Session T, not yet run) → Test 1.** The Session 6, 4 and 5 checklists in `docs/manual-tests/`. First quit every "Activity Monitor Pro" process, install the current build, and check that the installed bundle is the new one (the app log shows `[guard]` lines; `%LOCALAPPDATA%\Programs\Activity Monitor Pro\resources\app.asar` has today's build time). The first attempt ran on a pre-Session 6 build: **retest C1, D1 and F2 first**. If Snagit still captures while Snipping Tool shows black, document it as a Snagit limitation. Firebase admin and Cloud Functions steps are replaced by the server equivalents. Extra hardware: second monitor, second PC for RDP, laptop (lid, battery), non-admin account, Teams/Zoom. Most important in the Session 4 list: B6 (a program that crashes during a call must not leave a microphone call open forever).
+- **Consent re-acceptance:** `CONSENT_VERSION` is 4; Test 2 bumps it for the final text (data now goes to the company's server).
+- **Queued records of a signed-out user:** records wait in the encrypted queue until the same user signs in again on that PC. Uploads return in the MVP, so check this in Test 1.
+- **Connectivity probe:** point `CONNECTIVITY_PROBE_URL` (`trackers/internetProbe.ts`) at the server's health URL (Client-Session 2).
+- **Unused desktop dependency:** `recharts` is no longer used by the desktop app; remove it when the lockfile is next touched (Client-Session 2).
+- **Microphone in Store apps:** Store apps are reported by package name (e.g. `msteams`). Exclusion works with the package name, or with the exe names in `PACKAGE_EXES` (`trackers/microphone.ts`). Add others if admins need them.
+- **Watchdog startup cost:** every 5 minutes the task starts a second copy that exits at once (single-instance lock). If that is noticeable on slow PCs, consider a tiny launcher exe after the MVP.
 
 ### Dependencies (people)
-- **Imran:** 2C Health login API, data endpoints, service token, sample responses, test accounts (blocks S7, S9)
-- **IT / management:** server and domain (Q0a, Q0b) before S3
-- **Account Manager:** stakeholder meetings (Dr. Saima, Dr. Ruj, Farhat Alvi, Khani): bring Q3, Q5 to Q8, Q12, Q16
-- **Mahmood:** handover of the prototype and the existing Firebase project (it can be shut down after S3)
+- **Imran:** 2C login API (available), 2C work-session API, service credential, sample responses, test accounts
+- **DevOps:** AWS environment and the existing URL (DevOps 1, 14–18 Dec)
+- **Product owner:** admin names, pilot group, code-signing certificate
+- **Account Manager:** pilot feedback from 2C Health
+- **Mahmood:** handover of the Firebase project; it can be shut down after go-live
 
 ### Risks
-- **PHI in titles and URLs:** titles stay recorded by decision. They may contain patient names. Local-only: they sit in the encrypted local store and may appear in EOD files saved by the employee; accepted on 10 Dec 2026 because reports stay internal. The consent text must say titles are recorded. (If central storage returns: encrypted server disk, access logged, backups encrypted.)
-- **EOD is the employee's own document:** it can be edited freely by design; the app's local record of the day and of each saved EOD version is the reference if questions come up. Nothing reaches a manager unless the employee sends it.
-- **Local-only data loss:** a reinstalled or replaced PC loses its history (no central copy). Accepted for now.
-- **Self-hosting:** uptime, security patches and backups are now our job. A tested restore is part of S11.
-- **Personal devices:** consent and local labour law; tracking must stop fully on Stop / Sign Out.
+- **2C work-session API late:** the third report column shows mock data at go-live. Agree the format in week 1; connect in about 1 session when delivered.
+- **Review speed:** the plan assumes each Claude Code session is reviewed within about half a day; the holiday week absorbs up to 3 days.
+- **URL not configured by 18 Dec:** the test server runs on a temporary AWS address meanwhile.
+- **PHI on a central server:** titles and URLs may contain patient names. Covered by the BAA; encryption, access logging, 90-day retention, domain-only URL option. The consent text must say titles are recorded and sent to the company's server.
+- **Pilot users unavailable in early January:** name the pilot group by 31 Dec.
+- **Scope creep (automatic task mapping):** the MVP shows the three sources side by side.
 - **Topmost window** can be covered by other topmost or full-screen apps (accepted: remind only).
-- **Unsigned installer:** SmartScreen warnings until code signing is bought.
+- **Personal devices:** consent and local labour law; tracking must stop fully on Stop / Sign out.

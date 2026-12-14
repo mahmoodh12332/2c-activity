@@ -6,7 +6,9 @@ Each entry is the full session summary as shown to the user at the end of the se
 Template:
 
 ````
-## Session N: <title> (YYYY-MM-DD)
+## <Server-Session N | Client-Session N | Test N> (<Dev 1 | Dev 2>, <track>): <title> (YYYY-MM-DD)
+
+**Branch:** <branch used>
 
 **Before starting:** <git state at the start; questions confirmed>
 
@@ -17,7 +19,7 @@ Template:
 ### Results
 - `npm test`: pass/fail (<count>, <new>)
 - `npm run typecheck`: pass/fail
-- `npm run test:rules`: pass/fail/not run (<why>)
+- `npm run test:server-db`: pass/fail/not run (<why>) (server track; `npm run test:rules` until Client-Session 2 removes it)
 - Other checks: <builds, checks on real Windows, ...>
 
 ### Differences from the plan
@@ -336,4 +338,4 @@ docs/SESSION_LOG.md, update docs/PLAN.md, and give me the next session's
 prompt (Session 8). Do not push unless I ask.
 ```
 
-**Pushed** no
+**Pushed** yes (commit 348b556 "Run rules tests, deploy rules, plan local-only app (Session T)")
