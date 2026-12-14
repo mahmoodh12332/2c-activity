@@ -1,13 +1,13 @@
 /**
  * TEMPORARY copy of the request/response shapes of docs/API_CONTRACT.md (draft 1,
- * 14 Dec 2026) that the desktop uses in Client-Session 1.
+ * 14 Dec 2026) that the desktop uses in Client-Sessions 1 and 2.
  *
  * Dev 1 creates the real contract file `packages/shared/src/api.ts` in
  * Server-Session 1; it had not been pushed when Client-Session 1 started. When it
  * lands, import these names from '@shared' instead and delete this file. Do not add
  * anything here that is not in the contract.
  */
-import type { OrgSettings, SessionEndReason } from '@shared';
+import type { ActivityRecord, AppEventRecord, AppLogRecord, BrowserLogRecord, CallRecord, LogCollection, OrgSettings, SessionEndReason, UserStatus } from '@shared';
 
 /** `OrgSettings` as the server sends it (without the Firestore-only fields). */
 export type ApiOrgSettings = Omit<OrgSettings, 'updatedAt' | 'updatedBy'>;
@@ -69,6 +69,48 @@ export interface LogoutRequest {
 export interface ConsentRequest {
   version: number;
   acceptedAt: number;
+}
+
+/** One record in POST /ingest (the local `QueueItem` without `uid` and `queuedAt`). */
+export interface IngestItem {
+  id: string;
+  collection: LogCollection;
+  data: ActivityRecord | AppLogRecord | BrowserLogRecord | CallRecord | AppEventRecord;
+}
+
+/** POST /ingest: up to 500 items. */
+export interface IngestRequest {
+  deviceId: string;
+  items: IngestItem[];
+}
+
+export interface IngestResponse {
+  accepted: string[];
+  duplicate: string[];
+  rejected: { id: string; code: string; message: string }[];
+}
+
+/** POST /me/heartbeat */
+export interface HeartbeatRequest {
+  deviceId: string;
+  deviceName: string;
+  appVersion: string;
+  timeZone: string;
+  status: UserStatus;
+  currentActivity: string | null;
+  pauseReason: string | null;
+  sessionStartedAt: number | null;
+}
+
+export interface HeartbeatResponse {
+  settingsVersion: number;
+  serverTime: number;
+}
+
+/** GET /me/settings */
+export interface MySettingsResponse {
+  settings: ApiOrgSettings;
+  settingsVersion: number;
 }
 
 /** Error codes of the contract that the desktop handles specially. */

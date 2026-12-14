@@ -5,7 +5,7 @@ import { join } from 'path';
 import { mergeSettings, type OrgSettings, type SessionEndReason } from '@shared';
 import type { AuthResponse, ClientConfigResponse } from '../../common/contract';
 import type { ActionResult, OrgInfo, ServerState, SessionUser } from '../../common/serverState';
-import { ApiClient, ApiError, type TokenPair } from './apiClient';
+import { ApiClient, ApiError, type TokenPair, type TokenSource } from './apiClient';
 import { cleanBaseUrl, cleanClientKey, type ClientConfig } from './clientConfig';
 import { clientKeyErrorMessage, consentErrorMessage, loginErrorMessage } from './messages';
 import type { StoredSession, TokenStore } from './tokenStore';
@@ -97,7 +97,10 @@ function tokenPair(a: AuthResponse): TokenPair {
  *   organization seen; first start offline: "can't reach the server", retried).
  * - unknown or revoked client key → `not_set_up` (no tracking).
  * - sign-in through `POST /auth/login`; tokens kept with DPAPI.
- * - sign-out: the stored tokens are deleted at once, then `POST /auth/logout` with the reason.
+ * - sign-out: the stored tokens are deleted at once; the pair is kept in memory only for
+ *   the last upload (Client-Session 2), then `POST /auth/logout` with the reason.
+ * - settings: `checkSettingsVersion` (from the heartbeat) loads `GET /me/settings` when
+ *   the organization's settings changed.
  *
  * Emits `state` (ServerState) on every change, and `ended` (ServerEndCause) when the
  * server ends a signed-in session.
@@ -109,6 +112,9 @@ export class ServerSession extends EventEmitter {
   private current: ServerState = { phase: 'starting' };
   private retryTimer: unknown = null;
   private readonly now: () => number;
+  /** Sign-ins being closed: no longer stored, still usable for the last upload and the logout call. */
+  private endings: { userId: string; tokens: TokenPair }[] = [];
+  private loadingSettings: Promise<void> | null = null;
 
   constructor(private readonly deps: ServerSessionDeps) {
     super();
@@ -119,15 +125,7 @@ export class ServerSession extends EventEmitter {
       appVersion: deps.appVersion,
       now: this.now,
       getTokens: () => deps.tokens.session?.tokens ?? null,
-      onRefreshed: (auth) => {
-        const s = deps.tokens.session;
-        if (!s) return;
-        // Keep the consent this computer already sent if the server's copy lags behind.
-        const user = toUser(auth.user);
-        user.consentVersionAccepted = Math.max(user.consentVersionAccepted, s.user.consentVersionAccepted);
-        deps.tokens.save({ ...s, tokens: tokenPair(auth), user });
-        this.publish();
-      },
+      onRefreshed: (auth) => this.storeRefreshed(auth),
       onSessionRefused: () => this.serverEnded('refresh_refused'),
     });
   }
@@ -138,6 +136,42 @@ export class ServerSession extends EventEmitter {
 
   get signedInUser(): SessionUser | null {
     return this.current.phase === 'signed_in' ? this.current.user : null;
+  }
+
+  /** The server address in use (the connectivity probe checks it), or null before a key is set. */
+  get baseUrl(): string | null {
+    return this.config?.baseUrl ?? null;
+  }
+
+  /** The organization's settings version this computer has. */
+  get settingsVersion(): number {
+    return this.org?.settingsVersion ?? 0;
+  }
+
+  /**
+   * Tokens for calls made on behalf of `userId` (uploading that user's records): the
+   * stored sign-in while it is this user's, otherwise this user's sign-in being closed.
+   * Never another user's tokens, also when someone signs in during the call.
+   */
+  tokensFor(userId: string): TokenSource {
+    const ending = () => {
+      for (let i = this.endings.length - 1; i >= 0; i--) if (this.endings[i].userId === userId) return this.endings[i];
+      return null;
+    };
+    const storedIsUser = () => this.deps.tokens.session?.user.id === userId;
+    return {
+      get: () => (storedIsUser() ? this.deps.tokens.session!.tokens : (ending()?.tokens ?? null)),
+      refreshed: (auth) => {
+        if (storedIsUser()) this.storeRefreshed(auth);
+        else {
+          const e = ending();
+          if (e) e.tokens = tokenPair(auth); // in memory only: never stored again
+        }
+      },
+      refused: () => {
+        if (storedIsUser()) this.serverEnded('refresh_refused');
+      },
+    };
   }
 
   /** Read the install config and the saved sign-in, then ask the server (in the background). */
@@ -241,18 +275,70 @@ export class ServerSession extends EventEmitter {
   /**
    * Every sign-out. The stored tokens are deleted first, synchronously, so the employee
    * is signed out on this computer even if the app is closed or the PC sleeps during
-   * the call; `POST /auth/logout` then ends the server session (best effort: offline,
-   * the refresh token simply expires on the server).
+   * the calls. The pair stays in memory for `beforeLogout` (the last upload, with
+   * `tokensFor(userId)`), then `POST /auth/logout` ends the server session (best effort:
+   * offline, the refresh token simply expires on the server).
    */
-  logout(reason: SessionEndReason): Promise<void> {
+  async logout(reason: SessionEndReason, beforeLogout?: (userId: string) => Promise<unknown>): Promise<void> {
     const session = this.deps.tokens.session;
     this.deps.tokens.clear();
     this.publish();
-    if (!session || !this.config) return Promise.resolve();
-    return this.api.logout(session.tokens, reason).then(
-      () => console.info(`[auth] signed out on the server (${reason})`),
-      (err) => console.warn(`[auth] server sign-out not confirmed (${err instanceof ApiError ? err.code : String(err)}); the local sign-in was removed`),
-    );
+    if (!session || !this.config) return;
+    const ending = { userId: session.user.id, tokens: session.tokens };
+    this.endings.push(ending);
+    try {
+      if (beforeLogout) {
+        await beforeLogout(ending.userId).catch((err) => console.warn(`[auth] upload before sign-out failed: ${err instanceof Error ? err.message : String(err)}`));
+      }
+      await this.api.logout(ending.tokens, reason).then(
+        () => console.info(`[auth] signed out on the server (${reason})`),
+        (err) => console.warn(`[auth] server sign-out not confirmed (${err instanceof ApiError ? err.code : String(err)}); the local sign-in was removed`),
+      );
+    } finally {
+      this.endings = this.endings.filter((e) => e !== ending);
+    }
+  }
+
+  /**
+   * From the heartbeat: the organization's settings version on the server. When it is
+   * newer than ours, `GET /me/settings` and publish the new settings (main applies them
+   * to the running trackers). One call at a time; failures wait for the next heartbeat.
+   */
+  checkSettingsVersion(version: number): Promise<void> {
+    if (!this.org || !(Number(version) > this.org.settingsVersion)) return Promise.resolve();
+    if (!this.loadingSettings) {
+      this.loadingSettings = this.loadSettings().finally(() => {
+        this.loadingSettings = null;
+      });
+    }
+    return this.loadingSettings;
+  }
+
+  private async loadSettings(): Promise<void> {
+    const config = this.config;
+    try {
+      const res = await this.api.getMySettings();
+      if (this.config !== config || !this.org) return;
+      const version = Number(res.settingsVersion) || 0;
+      if (version <= this.org.settingsVersion) return;
+      this.org = { ...this.org, settings: mergeSettings(res.settings), settingsVersion: version, savedAt: this.now() };
+      this.deps.orgCache.save(this.org);
+      console.info(`[config] new settings from the server (version ${version})`);
+      this.publish();
+    } catch (err) {
+      console.warn(`[config] could not load the new settings (${err instanceof ApiError ? err.code : String(err)}); trying again later`);
+    }
+  }
+
+  /** A refresh of the stored sign-in gave a new pair. */
+  private storeRefreshed(auth: AuthResponse): void {
+    const s = this.deps.tokens.session;
+    if (!s) return;
+    // Keep the consent this computer already sent if the server's copy lags behind.
+    const user = toUser(auth.user);
+    user.consentVersionAccepted = Math.max(user.consentVersionAccepted, s.user.consentVersionAccepted);
+    this.deps.tokens.save({ ...s, tokens: tokenPair(auth), user });
+    this.publish();
   }
 
   private storedSessionUsable(s: StoredSession): boolean {

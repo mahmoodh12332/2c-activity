@@ -1,5 +1,18 @@
 import type { SessionEndReason } from '@shared';
-import type { ApiErrorBody, AuthResponse, ClientConfigResponse, ConsentRequest, LoginRequest, LogoutRequest, RefreshRequest } from '../../common/contract';
+import type {
+  ApiErrorBody,
+  AuthResponse,
+  ClientConfigResponse,
+  ConsentRequest,
+  HeartbeatRequest,
+  HeartbeatResponse,
+  IngestRequest,
+  IngestResponse,
+  LoginRequest,
+  LogoutRequest,
+  MySettingsResponse,
+  RefreshRequest,
+} from '../../common/contract';
 import type { ClientConfig } from './clientConfig';
 
 /**
@@ -32,6 +45,19 @@ export interface TokenPair {
   refreshExpiresAt: number;
 }
 
+/**
+ * Where a signed-in call takes its tokens, and where a refreshed pair goes. The default
+ * is the stored sign-in; uploads name the user whose records they carry (Client-Session 2),
+ * so a refresh or retry never sends one employee's records with another's token.
+ */
+export interface TokenSource {
+  get(): TokenPair | null;
+  /** A refresh gave a new pair (the old refresh token no longer works). */
+  refreshed(auth: AuthResponse): void;
+  /** The server refused the refresh token. */
+  refused(): void;
+}
+
 export interface ApiClientDeps {
   fetch: typeof fetch;
   /** The install config in use (client key and base URL). */
@@ -57,7 +83,14 @@ interface RequestOptions {
   auth?: boolean;
   /** Use this config instead of the saved one (checking a key typed on the first-start screen). */
   config?: ClientConfig;
+  /** Tokens for a signed-in call (default: the stored sign-in). */
+  tokens?: TokenSource;
+  /** Give up after this long (default 15 s); the last upload before a sign-out is shorter. */
+  timeoutMs?: number;
 }
+
+/** Options of the signed-in calls made in the background (upload, heartbeat). */
+export type CallOptions = Pick<RequestOptions, 'tokens' | 'timeoutMs'>;
 
 /**
  * The desktop's only way to the server (main process). Every request carries
@@ -66,11 +99,15 @@ interface RequestOptions {
  * `token_expired`). Tokens, passwords and the client key are never logged.
  */
 export class ApiClient {
-  private refreshing: Promise<AuthResponse> | null = null;
+  /** Refresh calls in flight, by refresh token: callers using the same pair share one call. */
+  private refreshing = new Map<string, Promise<AuthResponse>>();
   private readonly now: () => number;
+  /** The stored sign-in. */
+  private readonly stored: TokenSource;
 
   constructor(private readonly deps: ApiClientDeps) {
     this.now = deps.now ?? Date.now;
+    this.stored = { get: deps.getTokens, refreshed: deps.onRefreshed, refused: deps.onSessionRefused };
   }
 
   getClientConfig(config?: ClientConfig): Promise<ClientConfigResponse> {
@@ -83,6 +120,19 @@ export class ApiClient {
 
   acceptConsent(body: ConsentRequest): Promise<void> {
     return this.request('POST', '/me/consent', { body, auth: true });
+  }
+
+  /** Upload up to 500 queued records (contract section 3). */
+  ingest(body: IngestRequest, opts: CallOptions = {}): Promise<IngestResponse> {
+    return this.request('POST', '/ingest', { ...opts, body, auth: true });
+  }
+
+  heartbeat(body: HeartbeatRequest, opts: CallOptions = {}): Promise<HeartbeatResponse> {
+    return this.request('POST', '/me/heartbeat', { ...opts, body, auth: true });
+  }
+
+  getMySettings(): Promise<MySettingsResponse> {
+    return this.request('GET', '/me/settings', { auth: true });
   }
 
   /**
@@ -101,27 +151,28 @@ export class ApiClient {
     }
   }
 
-  /** New token pair from the stored refresh token. Concurrent callers share one call. */
-  refresh(): Promise<AuthResponse> {
-    if (!this.refreshing) {
-      this.refreshing = this.doRefresh().finally(() => {
-        this.refreshing = null;
-      });
-    }
-    return this.refreshing;
-  }
-
-  private async doRefresh(): Promise<AuthResponse> {
-    const tokens = this.deps.getTokens();
+  /**
+   * New token pair from the source's refresh token (default: the stored sign-in).
+   * Concurrent callers with the same pair share one call; the source hears about the
+   * result once (a caller whose source already moved on does not apply it again).
+   */
+  async refresh(source: TokenSource = this.stored): Promise<AuthResponse> {
+    const tokens = source.get();
     if (!tokens) throw new ApiError(401, 'unauthorized', 'Not signed in');
+    const key = tokens.refreshToken;
+    let call = this.refreshing.get(key);
+    if (!call) {
+      call = this.send<AuthResponse>('POST', '/auth/refresh', { body: { refreshToken: key } satisfies RefreshRequest }).finally(() => this.refreshing.delete(key));
+      this.refreshing.set(key, call);
+    }
     try {
-      const auth = await this.send<AuthResponse>('POST', '/auth/refresh', { body: { refreshToken: tokens.refreshToken } satisfies RefreshRequest });
-      this.deps.onRefreshed(auth);
+      const auth = await call;
+      if (source.get()?.refreshToken === key) source.refreshed(auth);
       return auth;
     } catch (err) {
-      if (err instanceof ApiError && (err.code === 'unauthorized' || err.code === 'forbidden' || err.code === 'user_disabled')) {
+      if (err instanceof ApiError && (err.code === 'unauthorized' || err.code === 'forbidden' || err.code === 'user_disabled') && source.get()?.refreshToken === key) {
         console.warn(`[api] refresh refused (${err.code}); the server session is over`);
-        this.deps.onSessionRefused();
+        source.refused();
       }
       throw err;
     }
@@ -130,14 +181,15 @@ export class ApiClient {
   /** A contract call. Signed-in calls refresh an expiring token first, and retry once after `token_expired`. */
   async request<T>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
     if (!opts.auth) return this.send<T>(method, path, opts);
-    let tokens = this.deps.getTokens();
+    const source = opts.tokens ?? this.stored;
+    let tokens = source.get();
     if (!tokens) throw new ApiError(401, 'unauthorized', 'Not signed in');
-    if (tokens.accessExpiresAt - this.now() < REFRESH_EARLY_MS) tokens = await this.refresh();
+    if (tokens.accessExpiresAt - this.now() < REFRESH_EARLY_MS) tokens = await this.refresh(source);
     try {
       return await this.send<T>(method, path, opts, tokens.accessToken);
     } catch (err) {
       if (!(err instanceof ApiError) || err.code !== 'token_expired') throw err;
-      const fresh = await this.refresh();
+      const fresh = await this.refresh(source);
       return this.send<T>(method, path, opts, fresh.accessToken);
     }
   }
@@ -154,7 +206,7 @@ export class ApiClient {
     if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.deps.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? this.deps.timeoutMs ?? DEFAULT_TIMEOUT_MS);
     let res: Response;
     try {
       res = await this.deps.fetch(`${config.baseUrl}${path}`, {

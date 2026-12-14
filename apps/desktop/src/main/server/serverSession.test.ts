@@ -364,3 +364,118 @@ describe('ServerSession: a saved sign-in', () => {
     expect(new TokenStore(dir, plainCipher).load()?.tokens.refreshToken).toBe('refresh-2');
   });
 });
+
+describe('ServerSession: the last upload before a sign-out (Client-Session 2)', () => {
+  async function signedIn() {
+    const ctx = setup({ cache: cachedOrg() });
+    storeSignedIn(ctx.tokens);
+    ctx.server.on('GET /client/config', () => ({ status: 200, body: CONFIG_REPLY }));
+    ctx.session.start();
+    await flush();
+    return ctx;
+  }
+  const ingestReply = { status: 200, body: { accepted: [], duplicate: [], rejected: [] } };
+
+  it('removes the stored sign-in first, uploads with that user\'s token, then logs out', async () => {
+    const { session, server, tokens } = await signedIn();
+    const order: string[] = [];
+    server.on('POST /ingest', (c) => {
+      order.push(`ingest ${c.headers.authorization} stored=${tokens.session ? 'yes' : 'no'} phase=${session.state.phase}`);
+      return ingestReply;
+    });
+    server.on('POST /auth/logout', () => {
+      order.push('logout');
+      return { status: 204 };
+    });
+    await session.logout('signed_out', (uid) => session.api.ingest({ deviceId: 'dev-1', items: [] }, { tokens: session.tokensFor(uid) }));
+    expect(order).toEqual(['ingest Bearer access-1 stored=no phase=signed_out', 'logout']);
+    expect(new TokenStore(dir, plainCipher).load()).toBeNull();
+    expect(session.tokensFor('u_1').get()).toBeNull(); // forgotten once the sign-out is done
+  });
+
+  it('still logs out when the upload fails', async () => {
+    const { session, server } = await signedIn();
+    server.on('POST /auth/logout', () => ({ status: 204 }));
+    await session.logout('timeout', async () => {
+      throw new Error('offline');
+    });
+    expect(server.callsTo('POST /auth/logout')[0].body).toEqual({ refreshToken: 'refresh-1', reason: 'timeout' });
+  });
+
+  it('keeps a pair refreshed during the last upload in memory only, and logs out with it', async () => {
+    const { session, server } = await signedIn();
+    server.on('POST /ingest', (c) => (c.headers.authorization === 'Bearer access-1' ? apiError(401, 'token_expired') : ingestReply));
+    server.on('POST /auth/refresh', () => ({ status: 200, body: authReply(2, NOW) }));
+    server.on('POST /auth/logout', () => ({ status: 204 }));
+    await session.logout('signed_out', (uid) => session.api.ingest({ deviceId: 'dev-1', items: [] }, { tokens: session.tokensFor(uid) }));
+    expect(server.callsTo('POST /ingest').map((c) => c.headers.authorization)).toEqual(['Bearer access-1', 'Bearer access-2']);
+    expect(server.callsTo('POST /auth/logout')[0].body).toEqual({ refreshToken: 'refresh-2', reason: 'signed_out' });
+    expect(new TokenStore(dir, plainCipher).load()).toBeNull(); // never stored again
+    expect(session.state.phase).toBe('signed_out');
+  });
+
+  it('never gives one user\'s records another user\'s token, also when someone signs in during the upload', async () => {
+    const { session, server } = await signedIn();
+    const other = { ...authReply(5, NOW), user: { ...authReply(5, NOW).user, id: 'u_2' } };
+    server.on('POST /auth/login', () => ({ status: 200, body: other }));
+    server.on('POST /auth/logout', () => ({ status: 204 }));
+    let seen: (string | undefined)[] = [];
+    await session.logout('signed_out', async (uid) => {
+      await session.login('someone', 'pw'); // u_2 signs in while u_1's sign-out runs
+      seen = [session.tokensFor(uid).get()?.accessToken, session.tokensFor('u_2').get()?.accessToken, session.tokensFor('u_3').get()?.accessToken];
+    });
+    expect(seen).toEqual(['access-1', 'access-5', undefined]);
+    expect(session.state).toMatchObject({ phase: 'signed_in', user: { id: 'u_2' } });
+  });
+
+  it('uses the stored sign-in while signed in', async () => {
+    const { session } = await signedIn();
+    expect(session.tokensFor('u_1').get()?.accessToken).toBe('access-1');
+    expect(session.tokensFor('u_2').get()).toBeNull();
+  });
+});
+
+describe('ServerSession: settings from the heartbeat (Client-Session 2)', () => {
+  async function signedIn() {
+    const ctx = setup({ cache: cachedOrg() });
+    storeSignedIn(ctx.tokens);
+    ctx.server.on('GET /client/config', () => ({ status: 200, body: CONFIG_REPLY })); // settingsVersion 7
+    ctx.session.start();
+    await flush();
+    return ctx;
+  }
+
+  it('loads GET /me/settings when the server has a newer version, and publishes and caches it', async () => {
+    const { session, server, cache, states } = await signedIn();
+    server.on('GET /me/settings', () => ({ status: 200, body: { settings: { idleThresholdSec: 900, syncIntervalSec: 30 }, settingsVersion: 8 } }));
+    await session.checkSettingsVersion(8);
+    expect(server.callsTo('GET /me/settings')[0].headers.authorization).toBe('Bearer access-1');
+    expect(session.settingsVersion).toBe(8);
+    expect(session.state).toMatchObject({ phase: 'signed_in', settings: { idleThresholdSec: 900, syncIntervalSec: 30 } });
+    expect(states.at(-1)).toMatchObject({ settings: { idleThresholdSec: 900 } });
+    expect(cache.value).toMatchObject({ settingsVersion: 8, settings: { idleThresholdSec: 900 } });
+  });
+
+  it('does nothing when the version is not newer', async () => {
+    const { session, server } = await signedIn();
+    await session.checkSettingsVersion(7);
+    await session.checkSettingsVersion(3);
+    expect(server.callsTo('GET /me/settings')).toHaveLength(0);
+  });
+
+  it('asks once for several heartbeats in a row, and tries again later after a failure', async () => {
+    const { session, server } = await signedIn();
+    server.on('GET /me/settings', () => apiError(503, 'server_error'));
+    await Promise.all([session.checkSettingsVersion(9), session.checkSettingsVersion(9)]);
+    expect(server.callsTo('GET /me/settings')).toHaveLength(1);
+    expect(session.settingsVersion).toBe(7);
+    server.on('GET /me/settings', () => ({ status: 200, body: { settings: {}, settingsVersion: 9 } }));
+    await session.checkSettingsVersion(9);
+    expect(session.settingsVersion).toBe(9);
+  });
+
+  it('gives the server address for the connectivity probe', async () => {
+    const { session } = await signedIn();
+    expect(session.baseUrl).toBe(BASE);
+  });
+});

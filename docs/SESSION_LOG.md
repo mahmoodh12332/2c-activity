@@ -418,3 +418,98 @@ Client-Session 3, and ask me whether to commit and push. Do not push before I sa
 ```
 
 **Pushed** yes, to branch `client-session-1-server-login` ("Add server sign-in and client-key setup (Client-Session 1)")
+
+## Client-Session 2 (Dev 2, desktop): Upload and Firebase removal (2026-12-14)
+
+**Branch:** `client-session-2-upload` (new, from `client-session-1-server-login` at 3f8ab26)
+
+**Before starting:** the working tree was clean and `client-session-1-server-login` matched its origin; nothing was waiting to be pushed. `origin/main` had no new commits (still 5bdf264), so nothing needed pulling. Client-Session 1 is **not merged into `main`**. Dev 1 had pushed nothing yet: no server branch, no `packages/shared/src/api.ts` / `records.ts`, no server-track log entry. So the desktop kept using `apps/desktop/src/common/contract.ts` and the mock API. The user chose a new branch from Client-Session 1.
+
+### What was built
+- **Upload in the main process** (`apps/desktop/src/main/server/uploader.ts`):
+  - **What it sends:** the encrypted queue goes to `POST /ingest` in batches of up to 500, through the Client-Session 1 API client. It runs right after sign-in, then every `syncIntervalSec` (kept between 15 s and 1 h). It also runs early when 50 or more records are waiting, or when the internet is back, at most every 10 s.
+  - **What leaves the queue:** accepted and duplicate ids. Rejected ids are logged with id, collection and code only (records may hold patient data) and dropped. Ids the answer doesn't mention stay queued.
+  - **Failures:** any other answer keeps everything for the next run, and the timer window shows "Upload problem: …". `rate_limited` waits for `Retry-After`.
+  - **Limits:** one run at a time, at most 10 batches per run. Only the signed-in user's records are sent; other users' records wait for them (`QueueItem.uid` stays local).
+- **Upload before every sign-out, quit and update:**
+  - **Order:** the stored tokens are still deleted synchronously first, so a crash or shutdown can't leave anyone signed in. The pair stays in memory only for the last upload: at most 5 s for the queue plus an "offline" heartbeat. Then `server.logout(reason)` as before. A token refreshed during that time is kept in memory only.
+  - **Right user's token:** uploads name the user whose records they carry (`ServerSession.tokensFor(userId)`, `TokenSource` in `apiClient.ts`). A refresh or retry never sends one employee's records with another's token, even if someone signs in during the sign-out.
+  - **Quit and update:** they upload the same way before closing; the employee stays signed in.
+- **Old Firebase records dropped:** once per Windows user after the update, records queued under Firebase user ids (28 letters and digits) are dropped (Q11). This happens after the `app_killed` check, and a marker file stops it from running again (`main/legacyRecords.ts`).
+- **Heartbeat** (`server/heartbeat.ts`): `POST /me/heartbeat` every 60 s while signed in, and 1 s after a change of tracking state or pause reason. Status is active / idle / paused, or offline when not tracking, with the current activity, pause reason and session start. At sign-out the last beat says "offline". Failures are logged once per streak.
+- **Settings from the server:** when the heartbeat's `settingsVersion` is newer than the desktop's, `GET /me/settings`. The new settings are cached in `org.json` and applied to the running trackers (`ServerSession.checkSettingsVersion`), one call at a time, retried with the next heartbeat after a failure.
+- **Connectivity probe → the server:** `HEAD` on the API base URL from the install config. Any HTTP answer counts, no key or token is sent (`trackers/internetProbe.ts`).
+- **Queue saves made safe:** background saves now run one after another, and an older save never overwrites a newer synchronous one. Before, a timer save and the quit save could collide on the same temp file and cause an unhandled rejection (`main/queue.ts`).
+- **Renderer upload IPC removed:** `queue:take/ack/release`, `sync:report` and `queue:ready` are gone from main and the preload; main owns the upload.
+- **Firebase removed:**
+  - **Desktop:** the `firebase` and `recharts` dependencies, the renderer's `.env` loading and the Firebase hosts in the renderer CSP; `packages/shared/src/firebase.ts` (unused since Client-Session 1).
+  - **Repo:** `functions/`, `tests/rules/`, `firebase.json`, `firestore.rules`, `firestore.indexes.json`, `.firebaserc`, `.env.example` and `scripts/stage-updates.mjs`.
+  - **Root config:** the `functions` include in `vitest.config.ts`; in the root `package.json`, the functions build in `typecheck`, `test:rules`, `deploy:rules`, `deploy:functions`, `deploy:admin` and `emulators`, and the `@firebase/rules-unit-testing` dev dependency.
+  - **Not touched:** `apps/admin-web` and the Firestore types in `packages/shared/src/types.ts`.
+- **Mock API** (`apps/desktop/scripts/mock-api.mjs`):
+  - **New routes:** `POST /ingest` (ids remembered, so a resend is a duplicate; unknown collection or missing data is rejected), `POST /me/heartbeat` and `GET /me/settings`.
+  - **Dev helpers:** `PATCH /api/v1/dev/settings` (merge and bump the version) and `PUT /api/v1/dev/ingest-status` (force an error).
+  - **Probe:** `HEAD` requests get 204 and are not logged.
+
+### Results
+- `npm test`: pass (202 tests). 38 new: 15 uploader, 7 heartbeat, 9 server session (sign-out order, `tokensFor`, settings), 4 API client, 3 legacy records. The 8 Cloud Functions tests went with `functions/`. The Session 4–6 and Client-Session 1 tests pass unchanged.
+- `npm run typecheck`: pass (desktop, admin web; the functions build is gone).
+- `npm run test:server-db`: not run (server track). `npm run test:rules`: removed in this session.
+- `npm run build:desktop`: builds; the only Firebase mention left in the bundle is the drop log line.
+- **Against the mock API (a scratch end-to-end run, not committed):**
+  - **Upload:** 1,201 records went as batches of 500, 500 and 200. The invalid one was rejected and dropped, a resent id came back as a duplicate, and after a 503 the records stayed and were sent on the next run.
+  - **Settings:** the heartbeat reported version 2, which triggered `GET /me/settings` and applied the new settings.
+  - **Sign-out:** the local sign-in was removed first; then a refresh with the closing user's token, the last `/ingest`, the "offline" heartbeat and `POST /auth/logout`, in about 20 ms.
+- **The real Electron app (dev build, guard off, driven through DevTools):**
+  - **Flow:** key screen → sign-in → tracking.
+  - **Heartbeats:** active, then paused (Lunch), then active.
+  - **Stop / Sign out:** 9 records uploaded, then "offline", then logout `signed_out`; the queue ended empty.
+  - **Log:** the app log has no key, token, password, title or URL.
+
+### Differences from the plan
+- **Built against the contract copy, not the contract files:** Dev 1's `api.ts` / `records.ts` were still not pushed. The `/ingest`, `/me/heartbeat` and `/me/settings` shapes were added to `apps/desktop/src/common/contract.ts` exactly as in `docs/API_CONTRACT.md`.
+- **`firebase` stays as a root dev dependency (types only):** Dev 1's `types.ts` imports Firestore's `Timestamp` type, and the admin-web build resolves it from the root `node_modules`. Removing `firebase` outright would have broken Dev 1's build. The desktop no longer depends on it; Dev 1 removes it with the Firestore types.
+- **`deploy:admin` removed too:** it deployed through `firebase.json` (Firebase Hosting), which this session removes. `build:admin` and `dev:admin` stay.
+- **No health URL in the contract:** the probe sends `HEAD` to the API base URL. A `GET /health` is proposed to Dev 1.
+- **Extras:** the queue save fix, the offline heartbeat at sign-out and quit, and the mock's dev helpers.
+
+### Still open (added to PLAN.md)
+- Switch to the `@shared` contract files when Dev 1 pushes them; delete `common/contract.ts`.
+- Dev 1: remove the root `firebase` dev dependency with the Firestore types (after Server-Session 4); FYI, the Firebase deploy scripts are gone.
+- Agree with Dev 1: `GET /health` for the probe; server user ids never look like Firebase ids; plus the two Client-Session 1 items (`SessionEndReason` for server-ended sessions, meaning of `consentVersion`).
+- Client-Session 4: the update feed still points at Firebase Hosting (`desktop-activity.web.app/updates`).
+- Test 1: offline upload and recovery, upload before every sign-out / quit / update, settings change reaching the desktop, old Firebase records dropped after upgrading from 0.2.0.
+- Test 4: the README is still the Firebase version.
+
+### Next session prompt
+```
+Run Client-Session 3 from docs/PLAN.md (Dev 2, desktop track): EOD in the desktop (part 1 of 2).
+Follow CLAUDE.md: first read docs/PLAN.md, docs/tracks/DEV2_DESKTOP.md,
+docs/API_CONTRACT.md and the latest docs/SESSION_LOG.md entries (both tracks),
+run git fetch and git status, tell me if anything is waiting to be pushed or
+pulled, and ask me whether to use a new branch or continue on the current one.
+Client-Sessions 1 and 2 are on branches client-session-1-server-login and
+client-session-2-upload: check whether they were merged into main.
+If Dev 1 has pushed packages/shared/src/api.ts and records.ts, switch the desktop
+to them and delete apps/desktop/src/common/contract.ts; report any difference
+from what the desktop expects. Otherwise add the EOD and day shapes to the
+contract copy, exactly as in docs/API_CONTRACT.md.
+1. EOD editor in the desktop: tasks (title, minutes, notes), roadblocks, plan for
+   tomorrow, notes; beside it the day's apps, sites, calls and timeline from
+   GET /me/days/{day} plus the records still waiting in the local queue.
+2. Save with PUT /me/eod/{day} (baseVersion; every save is a new version). Open any
+   of the last 7 days (GET /me/eod?from&to, GET /me/eod/{day}); older days are
+   read-only; on version_conflict show the newer version and let the employee merge.
+3. Stop / Sign out checks GET /me/eod/{today}; if it is missing, open the editor
+   first (the employee can sign out once it is saved); if the server can't be
+   reached, say so and let them sign out. Automatic sign-outs (idle, lock, sleep,
+   Windows sign-out) never wait for it. No sign-out reason; Pause keeps its reasons.
+Extend apps/desktop/scripts/mock-api.mjs with /me/days/{day} and /me/eod*.
+Keep the Session 4-6 and Client-Session 1-2 behaviour and tests passing.
+At the end: run tests and typecheck, show the session summary, record it in
+docs/SESSION_LOG.md, tick what is done of Client-Session 3 in docs/PLAN.md, give me
+the prompt for the next session, and ask me whether to commit and push. Do not
+push before I say yes.
+```
+
+**Pushed** yes, to branch `client-session-2-upload` ("Add queue upload, heartbeat and remove Firebase (Client-Session 2)")

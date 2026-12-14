@@ -13,7 +13,7 @@ import { WarningGuard, WARNING_SIZE } from './warningGuard';
 import { DayTimer, type SavedTimer } from './dayTimer';
 import { loadDevice } from './device';
 import { ConnectivityMonitor } from './trackers/connectivity';
-import { probeInternet } from './trackers/internetProbe';
+import { probeServer } from './trackers/internetProbe';
 import { startBridge } from './bridge';
 import { setupAutoUpdate, type UpdateState } from './updater';
 import { logDir, setupFileLogging } from './logger';
@@ -24,6 +24,9 @@ import { SessionsToday } from './sessionsToday';
 import { ClientConfigStore, DEV_API_BASE_URL, PRODUCTION_API_BASE_URL, machineConfigDir } from './server/clientConfig';
 import { TokenStore } from './server/tokenStore';
 import { ServerSession, fileOrgCache } from './server/serverSession';
+import { Uploader } from './server/uploader';
+import { Heartbeat } from './server/heartbeat';
+import { dropFirebaseRecords } from './legacyRecords';
 import type { ServerState } from '../common/serverState';
 
 const isDev = !app.isPackaged;
@@ -82,9 +85,10 @@ const connectivity = new ConnectivityMonitor(
     console.info(online ? '[network] internet reachable again' : `[network] internet unreachable since ${new Date(at).toLocaleTimeString()}`);
     sessions.onConnectivity(online, at);
     // Back online: upload what was queued during the outage straight away.
-    if (online) mainWindow?.webContents.send('queue:ready');
+    if (online) uploader?.nudge();
   },
-  { ...timers, probe: probeInternet },
+  // The company server is the backend the app needs (any HTTP answer counts).
+  { ...timers, probe: () => probeServer(server?.baseUrl ?? null) },
 );
 
 /** The one idle engine: warning, "Still here", automatic sign-out, lock and sleep (Session 5). */
@@ -130,6 +134,11 @@ const runState = new RunState(userData);
 
 /** Organization and server sign-in (Client-Session 1); created in boot(), after DPAPI is ready. */
 let server: ServerSession | null = null;
+/** Queue → `POST /ingest` and `POST /me/heartbeat` while signed in (Client-Session 2); created in boot(). */
+let uploader: Uploader | null = null;
+let heartbeat: Heartbeat | null = null;
+/** The last upload before a sign-out, quit or update takes at most this long. */
+const FINAL_UPLOAD_MS = 5_000;
 
 function createServerSession(): ServerSession {
   const defaultBaseUrl = isDev ? process.env.AMP_API_URL || DEV_API_BASE_URL : PRODUCTION_API_BASE_URL;
@@ -153,6 +162,14 @@ function createServerSession(): ServerSession {
     }
     // New settings from the server reach the running trackers at once.
     if ((state.phase === 'signed_in' || state.phase === 'signed_out') && sessions.isRunning) applySettings(state.settings);
+    // Upload and heartbeat run while someone is signed in.
+    if (state.phase === 'signed_in') {
+      uploader?.start();
+      heartbeat?.start();
+    } else {
+      uploader?.stop();
+      heartbeat?.stop();
+    }
     for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send('server:state', state);
   });
   // The server ended the session (refresh refused, key revoked): stop tracking like a remote end.
@@ -199,7 +216,10 @@ function boot(): void {
     // Reported as a tamper event for the user who was signed in; the admin gets an alert.
     if (uid) sessions.recordPastEvent(uid, 'app_killed', detail, lastAliveAt);
   }
+  // Records queued under old Firebase user ids can never be uploaded (Q11): drop them once.
+  dropFirebaseRecords(queue, userData);
   server = createServerSession();
+  createSync(server);
   registerIpc();
   server.start();
   powerMonitor.on('resume', () => connectivity.onWake());
@@ -223,9 +243,13 @@ function boot(): void {
   // Log every change of tracking state, and a summary every 10 minutes, so the log
   // shows what the app was doing in the background.
   let lastState = '';
+  let lastPause: string | null = null;
   sessions.on('status', (status: LiveStatus) => {
     mainWindow?.webContents.send('status', status);
     updateTray(status);
+    // The admin panel's live status: a heartbeat on every change of state or pause reason.
+    if (status.state !== lastState || status.pauseReason !== lastPause) heartbeat?.stateChanged();
+    lastPause = status.pauseReason;
     if (status.state !== lastState) {
       lastState = status.state;
       console.info(`[tracking] ${status.state}${status.state === 'paused' && status.pauseReason ? ` (${status.pauseReason})` : ''}`);
@@ -240,8 +264,50 @@ function boot(): void {
     );
   }, 10 * 60 * 1000);
   sessions.on('queued', (size: number) => {
-    if (size >= 50) mainWindow?.webContents.send('queue:ready');
+    if (size >= 50) uploader?.nudge();
   });
+}
+
+/** Upload and heartbeat (Client-Session 2), through the Client-Session 1 API client. */
+function createSync(s: ServerSession): void {
+  uploader = new Uploader({
+    queue,
+    ingest: (body, opts) => s.api.ingest(body, opts),
+    deviceId: device.id,
+    target: () => {
+      const user = s.signedInUser;
+      return user ? { uid: user.id, tokens: s.tokensFor(user.id) } : null;
+    },
+    intervalSec: () => s.state.phase === 'signed_in' ? s.state.settings.syncIntervalSec : sessions.currentSettings.syncIntervalSec,
+    onResult: (result, at) => {
+      if (result.ok) sessions.lastSyncAt = at;
+      sessions.lastSyncError = result.ok ? null : result.error;
+      sessions.emitStatus();
+    },
+  });
+  heartbeat = new Heartbeat({
+    send: (body, opts) => s.api.heartbeat(body, opts),
+    status: () => sessions.getStatus(),
+    device,
+    appVersion: app.getVersion(),
+    timeZone: currentTimeZone,
+    onSettingsVersion: (version) => void s.checkSettingsVersion(version),
+  });
+}
+
+/**
+ * The last upload for `uid` before a sign-out, quit or update, while that user's token
+ * still works, plus an "offline" heartbeat: a few seconds at most. What is not sent
+ * stays in the encrypted queue for the user's next sign-in.
+ */
+async function finalUpload(uid: string): Promise<void> {
+  if (!server || !uploader || !heartbeat) return;
+  const tokens = server.tokensFor(uid);
+  const [result] = await Promise.all([
+    uploader.upload({ uid, tokens }, Date.now() + FINAL_UPLOAD_MS),
+    heartbeat.sendOffline({ tokens, timeoutMs: FINAL_UPLOAD_MS }),
+  ]);
+  if (!result.complete) console.info('[upload] not everything was sent before signing out; the rest waits in the queue for the next sign-in');
 }
 
 /* ------------------------------ window ------------------------------ */
@@ -467,9 +533,10 @@ function endDetail(reason: SessionEndReason, settings: OrgSettings, lastInputAt?
 
 /**
  * End the tracker session (every kind of sign-out). Works offline: the open records
- * are closed into the encrypted queue and the queue is written to disk at once. The
- * renderer then uploads what it can, marks the user offline and signs out, and the
- * S6 sign-in guard takes over.
+ * are closed into the encrypted queue and the queue is written to disk at once. Then
+ * the server sign-out: the stored tokens go at once (the S6 sign-in guard takes over),
+ * the queue is uploaded for a few seconds with that user's token, and
+ * `POST /auth/logout` follows with the reason.
  */
 function endSession(reason: SessionEndReason | IdleLogoffReason, info?: { lastInputAt: number }): void {
   const settings = sessions.currentSettings;
@@ -477,7 +544,6 @@ function endSession(reason: SessionEndReason | IdleLogoffReason, info?: { lastIn
   stopTrackers();
   if (wasRunning) sessions.endSession(reason, endDetail(reason, settings, info?.lastInputAt));
   runState.setUid(null);
-  queue.releaseAll();
   try {
     queue.saveSync();
   } catch (err) {
@@ -486,9 +552,9 @@ function endSession(reason: SessionEndReason | IdleLogoffReason, info?: { lastIn
   lastLogoff = reason === 'signed_out' ? null : { reason, at: Date.now(), idleMinutes: Math.round(Math.max(MIN_THRESHOLD_SEC, settings.idleThresholdSec) / 60) };
   console.info(`[session] ended: ${reason}${wasRunning ? '' : ' (tracking was not running)'}`);
   mainWindow?.webContents.send('session:ended', reason);
-  // Sign out of the server too: the stored tokens go at once, the logout call follows.
-  // (Client-Session 2 uploads the queue before this call, while the token still works.)
-  void server?.logout(reason);
+  // Sign out of the server too: the stored tokens go at once; the last upload runs while
+  // the token still works, then the logout call.
+  void server?.logout(reason, (uid) => finalUpload(uid));
 }
 
 /** Create or refresh the watchdog task (installed app on Windows, after consent). */
@@ -581,7 +647,6 @@ function registerIpc(): void {
     stopTrackers();
     sessions.stop();
     runState.setUid(null);
-    queue.releaseAll();
     return sessions.getStatus();
   });
 
@@ -631,19 +696,6 @@ function registerIpc(): void {
   ipcMain.handle('tracking:pause', (_e, reason: string) => sessions.pause(String(reason ?? '')));
   ipcMain.handle('tracking:resume', () => sessions.resume());
 
-  ipcMain.handle('queue:take', (_e, uid: string, max: number) => queue.take(uid, Math.min(max, 500)));
-  ipcMain.handle('queue:ack', (_e, ids: string[]) => {
-    queue.ack(ids);
-    sessions.emitStatus();
-  });
-  ipcMain.handle('queue:release', (_e, ids: string[]) => queue.release(ids));
-
-  ipcMain.handle('sync:report', (_e, ok: boolean, error: string | null) => {
-    if (ok) sessions.lastSyncAt = Date.now();
-    sessions.lastSyncError = ok ? null : error;
-    sessions.emitStatus();
-  });
-
   ipcMain.handle('app:info', () => ({ version: app.getVersion(), platform: process.platform, deviceId: device.id, deviceName: device.name }));
 }
 
@@ -682,9 +734,18 @@ async function quit(): Promise<void> {
   // Close open sessions (and record the quit) so the last minutes are not lost.
   stopTrackers();
   sessions.stop('app_quit');
-  // Client-Session 2: upload what is queued here (for a few seconds) before quitting.
   await queue.saveNow().catch(() => undefined);
+  await uploadBeforeExit();
   app.quit();
+}
+
+/** Quit and update keep the employee signed in: upload (for a few seconds) and save the queue. */
+async function uploadBeforeExit(): Promise<void> {
+  const user = server?.signedInUser;
+  uploader?.stop();
+  heartbeat?.stop();
+  if (user) await finalUpload(user.id).catch((err) => console.warn('[upload] before exit failed', err));
+  await queue.saveNow().catch(() => undefined);
 }
 
 async function restartToUpdate(): Promise<void> {
@@ -694,6 +755,7 @@ async function restartToUpdate(): Promise<void> {
   guard?.deactivate();
   sessions.stop();
   await queue.saveNow().catch(() => undefined);
+  await uploadBeforeExit();
   installUpdate();
 }
 

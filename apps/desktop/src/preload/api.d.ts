@@ -1,4 +1,4 @@
-import type { AppEventType, IdleWarning, LiveStatus, QueueItem, SessionEndReason } from '@shared';
+import type { AppEventType, IdleWarning, LiveStatus, SessionEndReason } from '@shared';
 import type { ActionResult, OrgInfo, ServerState, SessionEventRow, SessionUser } from '../common/serverState';
 
 export type { ActionResult, OrgInfo, ServerState, SessionEventRow, SessionUser };
@@ -20,11 +20,6 @@ export interface DesktopApi {
   getWarning(): Promise<IdleWarning | null>;
   onWarning(cb: (w: IdleWarning | null) => void): () => void;
   stillHere(): Promise<void>;
-  queueTake(uid: string, max: number): Promise<QueueItem[]>;
-  queueAck(ids: string[]): Promise<void>;
-  queueRelease(ids: string[]): Promise<void>;
-  onQueueReady(cb: () => void): () => void;
-  reportSync(ok: boolean, error: string | null): Promise<void>;
   getAppInfo(): Promise<{ version: string; platform: string; deviceId: string; deviceName: string }>;
   openLogs(): Promise<string>;
   getUpdate(): Promise<UpdateState>;

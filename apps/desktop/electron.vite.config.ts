@@ -15,8 +15,6 @@ export default defineConfig({
   },
   renderer: {
     root: resolve(__dirname, 'src/renderer'),
-    // Read the Firebase config from the repo-root .env
-    envDir: resolve(__dirname, '../../'),
     resolve: { alias: { '@shared': shared } },
     plugins: [react()],
     build: {

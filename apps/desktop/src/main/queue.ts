@@ -6,15 +6,19 @@ import type { QueueItem } from '@shared';
 const MAX_ITEMS = 100_000;
 
 /**
- * Durable local queue of finished sessions waiting to be written to Firestore.
- * Stored in the user's app-data folder and encrypted with Windows DPAPI
- * (Electron safeStorage), so tracking keeps working offline and nothing is lost
- * if the app closes before a sync.
+ * Durable local queue of finished sessions waiting to be uploaded to the server
+ * (`POST /ingest`, see server/uploader.ts). Stored in the user's app-data folder and
+ * encrypted with Windows DPAPI (Electron safeStorage), so tracking keeps working
+ * offline and nothing is lost if the app closes before an upload. Records keep the
+ * local user id they were recorded for and wait for that user's next sign-in.
  */
 export class LocalQueue {
   private items: QueueItem[] = [];
   private readonly file = join(app.getPath('userData'), 'queue.bin');
   private saveTimer: NodeJS.Timeout | null = null;
+  private saving: Promise<void> = Promise.resolve();
+  private saveGen = 0;
+  private writtenGen = 0;
   private inFlight = new Set<string>();
   /** Told about every batch pushed (the "My sessions today" list). */
   onPush: ((items: QueueItem[]) => void) | null = null;
@@ -51,7 +55,7 @@ export class LocalQueue {
     this.scheduleSave();
   }
 
-  /** Hand out up to `max` items for one user that are not already being synced. */
+  /** Hand out up to `max` items for one user that are not already being uploaded. */
   take(uid: string, max: number): QueueItem[] {
     const out: QueueItem[] = [];
     for (const item of this.items) {
@@ -63,7 +67,7 @@ export class LocalQueue {
     return out;
   }
 
-  /** Items written to Firestore: remove them. */
+  /** Items the server has (or refused for good): remove them. */
   ack(ids: string[]): void {
     const done = new Set(ids);
     this.items = this.items.filter((i) => !done.has(i.id));
@@ -71,20 +75,25 @@ export class LocalQueue {
     this.scheduleSave();
   }
 
-  /** Items that failed to sync: make them available again. */
+  /** Items that failed to upload: make them available again. */
   release(ids: string[]): void {
     ids.forEach((id) => this.inFlight.delete(id));
   }
 
-  releaseAll(): void {
-    this.inFlight.clear();
+  /** Remove every item that passes `test` (not ones being uploaded). Returns how many. */
+  dropWhere(test: (item: QueueItem) => boolean): number {
+    const before = this.items.length;
+    this.items = this.items.filter((i) => this.inFlight.has(i.id) || !test(i));
+    const dropped = before - this.items.length;
+    if (dropped) this.scheduleSave();
+    return dropped;
   }
 
   private scheduleSave(): void {
     if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
-      void this.saveNow();
+      this.saveNow().catch((err) => console.warn('[queue] could not save the queue', err instanceof Error ? err.message : err));
     }, 1000);
   }
 
@@ -93,18 +102,34 @@ export class LocalQueue {
     return safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(json) : Buffer.from(json, 'utf8');
   }
 
-  async saveNow(): Promise<void> {
+  /**
+   * Save in the background. Saves run one after another (a timer save, the quit save
+   * and the save after an upload can overlap), and a save that started before a newer
+   * one already finished does not overwrite it.
+   */
+  saveNow(): Promise<void> {
+    const run = this.saving.then(() => this.writeAsync());
+    this.saving = run.catch(() => undefined);
+    return run;
+  }
+
+  private async writeAsync(): Promise<void> {
+    const gen = ++this.saveGen;
     const tmp = `${this.file}.tmp`;
     await fs.writeFile(tmp, this.encoded());
+    if (gen < this.writtenGen) return; // saveSync wrote newer content meanwhile
     await fs.rename(tmp, this.file);
+    this.writtenGen = Math.max(this.writtenGen, gen);
   }
 
   /** Save at once, blocking: used when Windows is about to sleep or shut down. */
   saveSync(): void {
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = null;
-    const tmp = `${this.file}.tmp`;
+    const gen = ++this.saveGen;
+    const tmp = `${this.file}.sync.tmp`; // not the background save's file
     writeFileSync(tmp, this.encoded());
     renameSync(tmp, this.file);
+    this.writtenGen = gen;
   }
 }

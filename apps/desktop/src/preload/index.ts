@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AppEventType, IdleWarning, LiveStatus, QueueItem, SessionEndReason } from '@shared';
+import type { AppEventType, IdleWarning, LiveStatus, SessionEndReason } from '@shared';
 import type { ActionResult, ServerState, SessionEventRow } from '../common/serverState';
 
 type UpdateState = { status: 'idle' | 'checking' | 'downloading' | 'ready' | 'error'; version?: string; error?: string };
@@ -18,7 +18,7 @@ const api = {
   stopTracking: (): Promise<LiveStatus> => ipcRenderer.invoke('tracking:stop'),
   /** End the tracker session: Stop / Sign out, or a remote end / revoked device. Main answers with "session:ended". */
   endSession: (reason: Extract<SessionEndReason, 'signed_out' | 'remote' | 'device_revoked'>): Promise<LiveStatus> => ipcRenderer.invoke('session:end', reason),
-  /** Main ended the session (any reason): upload, mark offline, sign out. */
+  /** Main ended the session (any reason); main uploads, marks the user offline and signs out of the server. */
   onSessionEnded: (cb: (reason: SessionEndReason) => void): (() => void) => {
     const listener = (_e: unknown, reason: SessionEndReason) => cb(reason);
     ipcRenderer.on('session:ended', listener);
@@ -40,16 +40,6 @@ const api = {
     return () => ipcRenderer.removeListener('warning:state', listener);
   },
   stillHere: (): Promise<void> => ipcRenderer.invoke('warning:stillHere'),
-
-  queueTake: (uid: string, max: number): Promise<QueueItem[]> => ipcRenderer.invoke('queue:take', uid, max),
-  queueAck: (ids: string[]): Promise<void> => ipcRenderer.invoke('queue:ack', ids),
-  queueRelease: (ids: string[]): Promise<void> => ipcRenderer.invoke('queue:release', ids),
-  onQueueReady: (cb: () => void): (() => void) => {
-    const listener = () => cb();
-    ipcRenderer.on('queue:ready', listener);
-    return () => ipcRenderer.removeListener('queue:ready', listener);
-  },
-  reportSync: (ok: boolean, error: string | null): Promise<void> => ipcRenderer.invoke('sync:report', ok, error),
 
   getAppInfo: (): Promise<{ version: string; platform: string; deviceId: string; deviceName: string }> => ipcRenderer.invoke('app:info'),
   openLogs: (): Promise<string> => ipcRenderer.invoke('app:openLogs'),

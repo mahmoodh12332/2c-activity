@@ -45,6 +45,25 @@ export function clientKeyErrorMessage(err: unknown): string {
   }
 }
 
+/** The "Upload problem: …" line of the timer window (records stay queued and are sent later). */
+export function uploadErrorMessage(err: unknown): string {
+  if (!(err instanceof ApiError)) return 'upload failed; trying again later.';
+  if (err.unreachable) return "can't reach the server; records are kept on this computer and sent later.";
+  switch (err.code) {
+    case 'rate_limited':
+      return 'the server asked the app to wait; uploading again shortly.';
+    case 'unauthorized':
+    case 'forbidden':
+    case 'user_disabled':
+      return 'not signed in on the server; records are sent after the next sign-in.';
+    case 'invalid_client_key':
+    case 'client_key_revoked':
+      return 'this computer is not set up for an organization.';
+    default:
+      return `the server could not take the records (${err.code}); trying again later.`;
+  }
+}
+
 export function consentErrorMessage(err: unknown): string {
   if (err instanceof ApiError && err.unreachable) return 'Could not save your consent. Check your connection and try again.';
   return 'Could not save your consent. Please try again.';

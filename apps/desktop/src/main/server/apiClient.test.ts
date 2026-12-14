@@ -187,3 +187,67 @@ describe('ApiClient', () => {
     expect(state.tokens).toBeNull();
   });
 });
+
+describe('ApiClient: upload calls (Client-Session 2)', () => {
+  const ingestBody = { deviceId: 'dev-1', items: [{ id: 'r1', collection: 'app_events' as const, data: {} as never }] };
+
+  it('sends POST /ingest, POST /me/heartbeat and GET /me/settings with the stored token', async () => {
+    const { server, api } = setup(pair(1));
+    server.on('POST /ingest', () => ({ status: 200, body: { accepted: ['r1'], duplicate: [], rejected: [] } }));
+    server.on('POST /me/heartbeat', () => ({ status: 200, body: { settingsVersion: 3, serverTime: NOW } }));
+    server.on('GET /me/settings', () => ({ status: 200, body: { settings: {}, settingsVersion: 3 } }));
+    expect((await api.ingest(ingestBody)).accepted).toEqual(['r1']);
+    expect((await api.heartbeat({ deviceId: 'd', deviceName: 'n', appVersion: 'v', timeZone: 'z', status: 'active', currentActivity: null, pauseReason: null, sessionStartedAt: null })).settingsVersion).toBe(3);
+    expect((await api.getMySettings()).settingsVersion).toBe(3);
+    expect(server.calls.map((c) => [`${c.method} ${c.path}`, c.headers.authorization])).toEqual([
+      ['POST /ingest', 'Bearer access-1'],
+      ['POST /me/heartbeat', 'Bearer access-1'],
+      ['GET /me/settings', 'Bearer access-1'],
+    ]);
+    expect(server.calls[0].body).toEqual(ingestBody);
+  });
+
+  it('uses a given token source, and gives a refreshed pair to that source only', async () => {
+    const { server, api, state } = setup(pair(1));
+    const other = { pair: pair(7), refreshed: [] as AuthResponse[], refused: 0 };
+    const source = {
+      get: () => other.pair,
+      refreshed: (a: AuthResponse) => {
+        other.refreshed.push(a);
+        other.pair = { accessToken: a.accessToken, accessExpiresAt: a.accessExpiresAt, refreshToken: a.refreshToken, refreshExpiresAt: a.refreshExpiresAt };
+      },
+      refused: () => other.refused++,
+    };
+    server.on('POST /ingest', (c) => (c.headers.authorization === 'Bearer access-7' ? apiError(401, 'token_expired') : { status: 200, body: { accepted: [], duplicate: [], rejected: [] } }));
+    server.on('POST /auth/refresh', (c) => ({ status: 200, body: authReply((c.body as { refreshToken: string }).refreshToken === 'refresh-7' ? 8 : 99, NOW) }));
+    await api.ingest(ingestBody, { tokens: source });
+    expect(server.callsTo('POST /auth/refresh')[0].body).toEqual({ refreshToken: 'refresh-7' });
+    expect(server.callsTo('POST /ingest').map((c) => c.headers.authorization)).toEqual(['Bearer access-7', 'Bearer access-8']);
+    expect(other.refreshed).toHaveLength(1);
+    expect(state.refreshed).toHaveLength(0); // the stored sign-in is untouched
+    expect(state.tokens?.accessToken).toBe('access-1');
+  });
+
+  it('tells only the given source when its refresh token is refused', async () => {
+    const { server, api, state } = setup(pair(1));
+    let refused = 0;
+    const source = { get: () => pair(7, NOW - 1), refreshed: () => undefined, refused: () => refused++ };
+    server.on('POST /auth/refresh', () => apiError(401, 'unauthorized'));
+    await expect(api.ingest(ingestBody, { tokens: source })).rejects.toMatchObject({ code: 'unauthorized' });
+    expect(refused).toBe(1);
+    expect(state.refused).toBe(0);
+  });
+
+  it('gives up after the timeout of the call', async () => {
+    const { server, api } = setup(pair(1));
+    server.on('POST /ingest', () => new Promise(() => undefined));
+    vi.useFakeTimers();
+    try {
+      const call = api.ingest(ingestBody, { timeoutMs: 2000 }).catch((e) => e);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(await call).toMatchObject({ code: 'timeout', unreachable: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

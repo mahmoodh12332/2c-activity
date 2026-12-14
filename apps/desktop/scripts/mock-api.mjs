@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
  * Local mock of the server API for desktop development (DEV ONLY, never shipped).
- * Follows docs/API_CONTRACT.md (draft 1) for the calls the desktop makes in
- * Client-Session 1; Client-Session 2 adds /ingest, /me/heartbeat and /me/settings.
+ * Follows docs/API_CONTRACT.md (draft 1) for the calls the desktop makes:
+ * Client-Session 1 (client config, sign-in, consent, logout) and Client-Session 2
+ * (/ingest, /me/heartbeat, /me/settings).
  *
  *   npm run mock-api -w apps/desktop          # http://127.0.0.1:4010/api/v1
  *   npm run dev:desktop                       # dev builds use that address by default
@@ -14,6 +15,14 @@
  *               ratelimit → rate_limited (Retry-After 120).
  * Env:          MOCK_API_PORT (4010), MOCK_ACCESS_TTL_SEC (120: short, so refresh is exercised),
  *               MOCK_CONSENT_ACCEPTED (0: the first sign-in shows the consent notice).
+ * Upload:       POST /ingest keeps record ids in memory (a resent id is "duplicate"); a record
+ *               whose data is not an object, or whose collection is unknown, is "rejected".
+ * Dev helpers (mock only, not in the contract; need the client key header):
+ *   PATCH /api/v1/dev/settings  {"idleThresholdSec":120}   merge into the settings, bump settingsVersion
+ *   PUT   /api/v1/dev/ingest-status {"status":503}         answer /ingest with this error (0 = normal)
+ *   e.g. curl -X PATCH -H "X-Client-Key: dev-client-key" -H "Content-Type: application/json" \
+ *          -d "{\"syncIntervalSec\":30}" http://127.0.0.1:4010/api/v1/dev/settings
+ * HEAD requests (the desktop's connectivity probe) get 204 and are not logged.
  *
  * State is in memory and lost on restart (then the desktop's saved tokens stop
  * working at the next refresh, like a server-side sign-out).
@@ -31,7 +40,7 @@ const TENANTS = {
 };
 const REVOKED = new Set(['revoked-client-key']);
 
-const settings = {
+let settings = {
   idleThresholdSec: 300,
   trackApps: true,
   trackBrowser: true,
@@ -48,6 +57,13 @@ const settings = {
   breakReasons: ['Break', 'Lunch', 'Meeting (offline)', 'Other'],
   trackActivityLevel: true,
 };
+
+let settingsVersion = 1;
+/** POST /ingest answers with this HTTP error when not 0 (PUT /dev/ingest-status). */
+let ingestStatus = 0;
+const COLLECTIONS = new Set(['activities', 'application_logs', 'browser_logs', 'calls', 'app_events']);
+/** tenant id → Set of record ids received */
+const received = new Map();
 
 /** username → user */
 const users = new Map();
@@ -108,6 +124,11 @@ function authed(req, res, tenant) {
 }
 
 const server = http.createServer(async (req, res) => {
+  // Connectivity probe: any answer counts; keep the log readable.
+  if (req.method === 'HEAD') {
+    res.writeHead(204);
+    return res.end();
+  }
   const url = new URL(req.url || '/', `http://${req.headers.host}`);
   const path = url.pathname.startsWith(PREFIX) ? url.pathname.slice(PREFIX.length) : null;
   const route = `${req.method} ${path}`;
@@ -120,7 +141,7 @@ const server = http.createServer(async (req, res) => {
   const tenant = TENANTS[key];
   if (!tenant) return fail(res, 401, 'invalid_client_key', 'unknown client key');
 
-  const body = req.method === 'POST' || req.method === 'PUT' ? await readBody(req) : {};
+  const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readBody(req) : {};
   if (body === null) return fail(res, 400, 'validation_failed', 'body is not JSON');
 
   switch (route) {
@@ -129,7 +150,7 @@ const server = http.createServer(async (req, res) => {
         tenant: { id: tenant.id, slug: tenant.slug, name: tenant.name },
         login: { method: 'password', usernameLabel: tenant.usernameLabel },
         settings,
-        settingsVersion: 1,
+        settingsVersion,
         consentVersion: 4,
         serverTime: Date.now(),
       });
@@ -177,6 +198,60 @@ const server = http.createServer(async (req, res) => {
       if (!Number.isInteger(body.version) || typeof body.acceptedAt !== 'number') return fail(res, 400, 'validation_failed', 'version and acceptedAt required');
       const user = userById(t.userId);
       if (user) user.consentVersionAccepted = Math.max(user.consentVersionAccepted, body.version);
+      return send(res, 204);
+    }
+
+    case 'POST /ingest': {
+      const t = authed(req, res, tenant);
+      if (!t) return;
+      if (ingestStatus) return fail(res, ingestStatus, ingestStatus === 429 ? 'rate_limited' : 'server_error', 'forced by PUT /dev/ingest-status', ingestStatus === 429 ? { 'Retry-After': '30' } : undefined);
+      if (typeof body.deviceId !== 'string' || !Array.isArray(body.items)) return fail(res, 400, 'validation_failed', 'deviceId and items required');
+      if (body.items.length > 500) return fail(res, 400, 'validation_failed', 'at most 500 items');
+      const seen = received.get(tenant.id) ?? new Set();
+      received.set(tenant.id, seen);
+      const out = { accepted: [], duplicate: [], rejected: [] };
+      const counts = {};
+      for (const item of body.items) {
+        const id = item?.id;
+        if (typeof id !== 'string' || !id) continue;
+        if (!COLLECTIONS.has(item.collection) || !item.data || typeof item.data !== 'object') {
+          out.rejected.push({ id, code: 'validation_failed', message: 'unknown collection or no data' });
+        } else if (seen.has(id)) {
+          out.duplicate.push(id);
+        } else {
+          seen.add(id);
+          out.accepted.push(id);
+          counts[item.collection] = (counts[item.collection] || 0) + 1;
+        }
+      }
+      // Counts only: records may hold window titles and URLs.
+      console.log(`  ingest from ${t.userId}: ${out.accepted.length} new ${JSON.stringify(counts)}, ${out.duplicate.length} duplicate, ${out.rejected.length} rejected`);
+      return send(res, 200, out);
+    }
+
+    case 'POST /me/heartbeat': {
+      const t = authed(req, res, tenant);
+      if (!t) return;
+      if (typeof body.status !== 'string' || typeof body.deviceId !== 'string') return fail(res, 400, 'validation_failed', 'status and deviceId required');
+      console.log(`  heartbeat ${t.userId}: ${body.status}${body.pauseReason ? ` (${body.pauseReason})` : ''}`);
+      return send(res, 200, { settingsVersion, serverTime: Date.now() });
+    }
+
+    case 'GET /me/settings': {
+      if (!authed(req, res, tenant)) return;
+      return send(res, 200, { settings, settingsVersion });
+    }
+
+    case 'PATCH /dev/settings': {
+      settings = { ...settings, ...body };
+      settingsVersion++;
+      console.log(`  settings version ${settingsVersion}: ${JSON.stringify(body)}`);
+      return send(res, 200, { settings, settingsVersion });
+    }
+
+    case 'PUT /dev/ingest-status': {
+      ingestStatus = Number(body.status) || 0;
+      console.log(`  /ingest now answers ${ingestStatus || 'normally'}`);
       return send(res, 204);
     }
 

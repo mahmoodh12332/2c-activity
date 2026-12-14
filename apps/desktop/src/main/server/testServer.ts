@@ -36,7 +36,14 @@ export function fakeServer(baseUrl = 'https://api.test/api/v1') {
     const call: FakeCall = { method: init.method ?? 'GET', path, url, headers, body: init.body ? JSON.parse(String(init.body)) : undefined };
     calls.push(call);
     const handler = routes.get(`${call.method} ${path}`);
-    const reply = handler ? await handler(call) : apiError(404, 'not_found');
+    // Like fetch: an aborted request (timeout) rejects, also when the handler never answers.
+    const signal = init.signal;
+    const aborted = new Promise<never>((_, reject) => {
+      if (signal?.aborted) reject(new DOMException('aborted', 'AbortError'));
+      signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+    });
+    aborted.catch(() => undefined); // an abort after the answer is not an unhandled rejection
+    const reply = await Promise.race([handler ? Promise.resolve(handler(call)) : Promise.resolve(apiError(404, 'not_found')), aborted]);
     return new Response(reply.status === 204 ? null : JSON.stringify(reply.body ?? {}), {
       status: reply.status,
       headers: { 'Content-Type': 'application/json', ...(reply.headers ?? {}) },
