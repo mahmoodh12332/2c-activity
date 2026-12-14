@@ -138,7 +138,7 @@ Status: Done = built in an earlier session · MVP = built in the MVP (session id
 
 ## 6. Sessions
 
-> **Status 14 Dec 2026: MVP plan (13 Dec).** Finished: Sessions 0, 4, 5, 6, T. The old Sessions 1–3 and 7–12 and the local-only Session L are replaced by the MVP sessions below; what they held that is not in the MVP is listed under "After the MVP". MVP sessions are numbered 1, 2, 3… per track, in the order they run: **Server-Session 1–8** (Dev 1), **Client-Session 1–5** (Dev 2) and **DevOps 1** run in parallel, then **Test 1–4**. (The [MVP plan doc](https://claude.ai/artifact/MY61USgqJSRkffCBa5swih) for the product owner uses the short forms S1, C1, D1, T1 for the same sessions.) Earlier sessions keep their old names: "Session 4" etc. A session = one feature written and tested by Claude Code, reviewed by a developer, about half a day.
+> **Status 14 Dec 2026: MVP plan (13 Dec).** Finished: Sessions 0, 4, 5, 6, T; Client-Session 1. The old Sessions 1–3 and 7–12 and the local-only Session L are replaced by the MVP sessions below; what they held that is not in the MVP is listed under "After the MVP". MVP sessions are numbered 1, 2, 3… per track, in the order they run: **Server-Session 1–8** (Dev 1), **Client-Session 1–5** (Dev 2) and **DevOps 1** run in parallel, then **Test 1–4**. (The [MVP plan doc](https://claude.ai/artifact/MY61USgqJSRkffCBa5swih) for the product owner uses the short forms S1, C1, D1, T1 for the same sessions.) Earlier sessions keep their old names: "Session 4" etc. A session = one feature written and tested by Claude Code, reviewed by a developer, about half a day.
 
 Each session ends with tests and typecheck passing, a summary in `docs/SESSION_LOG.md`, and the next session's prompt. Pushing happens only on request (`CLAUDE.md`). The two tracks meet only at the [API contract](API_CONTRACT.md): the server implements it, the desktop calls it, and a change to it is agreed by both developers first.
 
@@ -199,10 +199,11 @@ Each session ends with tests and typecheck passing, a summary in `docs/SESSION_L
 - [ ] Create an organization's first admin account
 - [ ] Every action written to `audit_logs`
 
-### Client-Session 1: Desktop server client and login (Dev 2, 14–15 Dec)
-- [ ] API client in the main process; login through the server, keeping the Session 6 sign-in window, consent and Session 5 sign-out flow
-- [ ] Tokens stored with DPAPI (`safeStorage`)
-- [ ] Client key read from the install config (Q28); `GET /client/config` loads the organization and its settings; no or revoked key → a clear "this computer is not set up for an organization" screen
+### Client-Session 1: Desktop server client and login (Dev 2, 14 Dec)
+- [x] API client in the main process; login through the server, keeping the Session 6 sign-in window, consent and Session 5 sign-out flow
+- [x] Tokens stored with DPAPI (`safeStorage`)
+- [x] Client key read from the install config (Q28); `GET /client/config` loads the organization and its settings; no or revoked key → a clear "this computer is not set up for an organization" screen
+- Built against `docs/API_CONTRACT.md` and a local mock API (`apps/desktop/scripts/mock-api.mjs`): Dev 1's `api.ts` / `records.ts` were not pushed yet. Desktop copy of the contract shapes: `apps/desktop/src/common/contract.ts` (to be replaced by `@shared` imports)
 
 ### Client-Session 2: Upload and Firebase removal (Dev 2, 16 Dec)
 - [ ] Encrypted queue uploads to the API in batches every 60 s (setting), retries, offline-safe flush before logoff
@@ -264,6 +265,16 @@ Answered on 10 Dec 2026: Q0, Q1, Q2, Q4, Q14, Q17. Session 4: Q19. Session 5: Q3
 - **Manual hardware tests (from Session T, not yet run) → Test 1.** The Session 6, 4 and 5 checklists in `docs/manual-tests/`. First quit every "Activity Monitor Pro" process, install the current build, and check that the installed bundle is the new one (the app log shows `[guard]` lines; `%LOCALAPPDATA%\Programs\Activity Monitor Pro\resources\app.asar` has today's build time). The first attempt ran on a pre-Session 6 build: **retest C1, D1 and F2 first**. If Snagit still captures while Snipping Tool shows black, document it as a Snagit limitation. Firebase admin and Cloud Functions steps are replaced by the server equivalents. Extra hardware: second monitor, second PC for RDP, laptop (lid, battery), non-admin account, Teams/Zoom. Most important in the Session 4 list: B6 (a program that crashes during a call must not leave a microphone call open forever).
 - **Consent re-acceptance:** `CONSENT_VERSION` is 4; Test 2 bumps it for the final text (data now goes to the company's server).
 - **Queued records of a signed-out user:** records wait in the encrypted queue until the same user signs in again on that PC. Uploads return in the MVP, so check this in Test 1.
+- **From Client-Session 1 (desktop):**
+  - **Switch to the contract files** when Dev 1 pushes `packages/shared/src/api.ts` and `records.ts`: import from `@shared`, delete `apps/desktop/src/common/contract.ts`, fix any differences (Client-Session 2).
+  - **No upload or heartbeat until Client-Session 2:** since Client-Session 1 the desktop signs in through the server, so the Firebase upload and heartbeat stopped; records wait in the encrypted queue (keyed by the server user id). Records queued under old Firebase user ids never upload; Client-Session 2 can drop them (Q11: no Firebase data is migrated).
+  - **Upload before logout (Client-Session 2):** `endSession` in `apps/desktop/src/main/index.ts` calls `server.logout(reason)`, which deletes the stored tokens at once. The queue upload must run before that call while the token still works; quit and update must upload too (the old renderer flush was removed).
+  - **Server-ended session (to agree with Dev 1):** when the server refuses the refresh token, or refuses the client key while someone is signed in, the desktop ends the tracker session with the reason `remote` ("Your administrator ended your session"). Is a separate `SessionEndReason` wanted?
+  - **`consentVersion` in `/client/config` (to agree with Dev 1):** the desktop shows its own `CONSENT_TEXT` and requires its own `CONSENT_VERSION` (4); the server's `consentVersion` is stored but not used. Proposal: the server value is the minimum version the organization requires, and the desktop needs a text at least that new.
+  - **Production server address:** `PRODUCTION_API_BASE_URL` in `apps/desktop/src/main/server/clientConfig.ts` is empty until DevOps 1 gives the URL; until then installed builds need `baseUrl` in `client.json` or typed on the first-start screen (Client-Session 4).
+  - **Installer (Client-Session 4):** write `C:\ProgramData\Activity Monitor Pro\client.json` as `{ "clientKey": "…", "baseUrl": "https://…/api/v1" }` (UTF-8, BOM allowed). If this user cannot write there, the app saves a key typed on first start in `%APPDATA%\Activity Monitor Pro\client.json`; the newer of the two files wins.
+  - **Test 1 additions:** first start without `client.json` (key screen, wrong key, revoked key), sign-in errors (wrong password, disabled user, 2C unreachable, rate limited), restart while signed in (stays signed in, also offline), every sign-out reason reaching `POST /auth/logout`, the setup screens with the sign-in guard on top, proxy PCs (the app uses Chromium's network stack and the Windows proxy settings).
+  - **"Forgot password" removed** from the sign-in window: passwords belong to the organization (Q18). If 2C Health has a reset page, its link could come from `/client/config` (contract change).
 - **Connectivity probe:** point `CONNECTIVITY_PROBE_URL` (`trackers/internetProbe.ts`) at the server's health URL (Client-Session 2).
 - **Unused desktop dependency:** `recharts` is no longer used by the desktop app; remove it when the lockfile is next touched (Client-Session 2).
 - **Microphone in Store apps:** Store apps are reported by package name (e.g. `msteams`). Exclusion works with the package name, or with the exe names in `PACKAGE_EXES` (`trackers/microphone.ts`). Add others if admins need them.

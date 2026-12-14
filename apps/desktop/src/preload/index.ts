@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AppEventType, IdleWarning, LiveStatus, OrgSettings, QueueItem, SessionEndReason } from '@shared';
+import type { AppEventType, IdleWarning, LiveStatus, QueueItem, SessionEndReason } from '@shared';
+import type { ActionResult, ServerState, SessionEventRow } from '../common/serverState';
 
 type UpdateState = { status: 'idle' | 'checking' | 'downloading' | 'ready' | 'error'; version?: string; error?: string };
 
@@ -11,9 +12,9 @@ const api = {
     ipcRenderer.on('status', listener);
     return () => ipcRenderer.removeListener('status', listener);
   },
-  startTracking: (uid: string, settings: OrgSettings): Promise<LiveStatus> =>
-    ipcRenderer.invoke('tracking:start', uid, settings),
-  /** Stop quietly (the Firebase session ended). */
+  /** Start tracking for the signed-in employee (main checks sign-in and consent). */
+  startTracking: (): Promise<LiveStatus> => ipcRenderer.invoke('tracking:start'),
+  /** Stop quietly (no longer signed in, without a sign-out). */
   stopTracking: (): Promise<LiveStatus> => ipcRenderer.invoke('tracking:stop'),
   /** End the tracker session: Stop / Sign out, or a remote end / revoked device. Main answers with "session:ended". */
   endSession: (reason: Extract<SessionEndReason, 'signed_out' | 'remote' | 'device_revoked'>): Promise<LiveStatus> => ipcRenderer.invoke('session:end', reason),
@@ -27,7 +28,6 @@ const api = {
   getLastLogoff: (): Promise<{ reason: SessionEndReason; at: number; idleMinutes: number } | null> => ipcRenderer.invoke('session:lastLogoff'),
   clearLogoffNotice: (): Promise<void> => ipcRenderer.invoke('session:clearNotice'),
   recordEvent: (type: AppEventType, detail: string): Promise<void> => ipcRenderer.invoke('event:record', type, detail),
-  updateSettings: (settings: OrgSettings): Promise<void> => ipcRenderer.invoke('settings:update', settings),
   /** Pause with a break reason, until resumed. */
   pause: (reason: string): Promise<void> => ipcRenderer.invoke('tracking:pause', reason),
   resume: (): Promise<void> => ipcRenderer.invoke('tracking:resume'),
@@ -67,14 +67,22 @@ const api = {
   /** From a reminder window: bring the sign-in window to this monitor. */
   signInHere: (): Promise<void> => ipcRenderer.invoke('gate:signInHere'),
 
-  /** Main asks the renderer to upload queued records and mark the user offline before quitting. */
-  onFlush: (cb: (reason: 'quit' | 'update') => Promise<void>): (() => void) => {
-    const listener = (_e: unknown, reason: 'quit' | 'update') => {
-      void cb(reason).finally(() => ipcRenderer.send('app:flushed'));
-    };
-    ipcRenderer.on('app:flush', listener);
-    return () => ipcRenderer.removeListener('app:flush', listener);
+  /** Organization and server sign-in (Client-Session 1). */
+  getServerState: (): Promise<ServerState> => ipcRenderer.invoke('server:get'),
+  onServerState: (cb: (s: ServerState) => void): (() => void) => {
+    const listener = (_e: unknown, s: ServerState) => cb(s);
+    ipcRenderer.on('server:state', listener);
+    return () => ipcRenderer.removeListener('server:state', listener);
   },
+  /** First start: the client key (and server address) from the IT team; checked with the server, then saved. */
+  saveClientKey: (key: string, baseUrl: string): Promise<ActionResult> => ipcRenderer.invoke('server:saveKey', key, baseUrl),
+  changeClientKey: (): Promise<void> => ipcRenderer.invoke('server:changeKey'),
+  retryServer: (): Promise<void> => ipcRenderer.invoke('server:retry'),
+  /** The password goes to main and on to the server only; it is never stored or logged. */
+  login: (username: string, password: string): Promise<ActionResult> => ipcRenderer.invoke('server:login', username, password),
+  acceptConsent: (): Promise<ActionResult> => ipcRenderer.invoke('server:consent'),
+  /** The employee's own session events today on this computer. */
+  getSessionsToday: (): Promise<SessionEventRow[]> => ipcRenderer.invoke('sessions:today'),
 };
 
 export type DesktopApi = typeof api;

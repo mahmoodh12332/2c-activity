@@ -339,3 +339,82 @@ prompt (Session 8). Do not push unless I ask.
 ```
 
 **Pushed** yes (commit 348b556 "Run rules tests, deploy rules, plan local-only app (Session T)")
+
+## Client-Session 1 (Dev 2, desktop): Server client and login (2026-12-14)
+
+**Branch:** `client-session-1-server-login` (new, from `main` at 5bdf264)
+
+**Before starting:** `main` was clean and in sync with `origin/main`; nothing was waiting to be pushed or pulled. Dev 1 had not pushed `packages/shared/src/api.ts` and `records.ts` yet (still the case at the end of the session), so the desktop was built against `docs/API_CONTRACT.md` (draft 1) with a local mock API. The user chose a new branch.
+
+### What was built
+- **Install config (Q28):** the app reads the client key and server address from `C:\ProgramData\Activity Monitor Pro\client.json` (`{ "clientKey": "…", "baseUrl": "https://…/api/v1" }`, BOM allowed). If the file is missing, a first-start screen asks for the key once. The key is checked with the server before it is saved. It is saved to ProgramData, or to the user's `%APPDATA%\Activity Monitor Pro` if ProgramData can't be written; the newer file wins. HTTPS is required (except localhost, for the mock). Dev builds keep their "ProgramData" file in their own app-data folder, so a dev key never reaches the real one. Code: `apps/desktop/src/main/server/clientConfig.ts`.
+- **API client in the main process:** `X-Client-Key` and `X-App-Version` on every request and `Authorization: Bearer` after sign-in. The contract's error body becomes an `ApiError` with the code. An access token about to expire is refreshed before the call. `token_expired` → one refresh (shared by calls made at the same time), then one retry. A refused refresh token ends the server session. It uses Electron's `net.fetch` (Windows proxy settings and certificate store). Tokens, passwords and the key are never logged. Code: `apps/desktop/src/main/server/apiClient.ts`.
+- **Organization from the server:** `GET /client/config` on every start loads the organization (name, username label) and its settings (merged over the defaults; changes reach the running trackers). They are cached in `org.json` for offline starts. First start offline: a "Can't reach the server" screen that retries every 30 s. Unknown or revoked key: a "This computer is not set up for an organization" screen with **Try again** and **Enter a new key**, and no tracking (a signed-in session is ended). Code: `apps/desktop/src/main/server/serverSession.ts`, `renderer/src/pages/Setup.tsx`.
+- **Sign-in through `POST /auth/login`:** the Session 6 sign-in window is kept (on top, hidden from capture, accessibility, wrong password clears and refocuses). It now asks for the organization's username ("2C Health username") and sends device id, computer name, app version and time zone. The password goes renderer → main → server only. The API errors (`invalid_credentials`, `user_disabled`, `upstream_unavailable`, `rate_limited` with Retry-After, unreachable) become plain messages (`server/messages.ts`). "Forgot password" was removed (passwords belong to the organization).
+- **Tokens with DPAPI:** access and refresh tokens, the user and the issuing server are kept in `session.bin`, encrypted with `safeStorage`. Without DPAPI they are kept in memory only, never in plain text. After a restart (watchdog, crash, update) the employee is still signed in, also offline, as with Firebase before. A stored sign-in is dropped when its refresh token expired or the server address changed. Code: `server/tokenStore.ts`.
+- **Consent:** `POST /me/consent` with `CONSENT_VERSION` (4); a `consent_accepted` event is queued for the user. Tracking starts only when the user from the server has accepted the current version. Main now checks this itself: `tracking:start` takes no user id or settings from the renderer any more.
+- **Sign-out (Session 5 flow kept):** every sign-out (Stop / Sign out, timeout, lock, sleep, Windows logoff, server-ended) still goes through `endSession` in main: records closed into the encrypted queue and saved at once. Then the stored tokens are deleted synchronously and `POST /auth/logout` is sent with the `SessionEndReason` (best effort; offline the local sign-out still happens).
+- **"My sessions today":** read from Firestore before. Now main keeps today's session events from the records it queues (`main/sessionsToday.ts`, `sessions-today.json`), so the list works offline and without an upload.
+- **Renderer without Firebase:** `auth.tsx`, `App.tsx`, `Login.tsx`, `Consent.tsx` and `Timer.tsx` use the state from main (`server:state` IPC; shapes in `apps/desktop/src/common/serverState.ts`). `renderer/src/sync.ts` (Firebase upload and heartbeat) was deleted. The remote end-session and removed-computer checks (Firestore profile) went with it, as planned for the MVP.
+- **Contract copy:** `apps/desktop/src/common/contract.ts` holds the request/response shapes of draft 1, to be replaced by `@shared` imports when Dev 1's contract files land.
+- **Mock API (dev only, not shipped):** `npm run mock-api -w apps/desktop` → `http://127.0.0.1:4010/api/v1` (the dev build's default). Key `dev-client-key` (`revoked-client-key` → revoked), password `password`, special usernames `disabled`, `upstream`, `ratelimit`. Short access tokens (120 s) so refresh is exercised.
+
+### Results
+- `npm test`: pass (172 tests, 54 new: 15 API client, 10 install config, 22 server session, 4 token store, 3 sessions today). The 118 Session 4–6 tests pass unchanged.
+- `npm run typecheck`: pass (desktop, admin web, functions).
+- `npm run test:server-db`: not run (server track; doesn't exist yet). `npm run test:rules`: not run (no rules change).
+- `npm run build:desktop`: builds; the renderer bundle no longer contains Firebase.
+- **Run against the mock API:**
+  - `ServerSession` end to end: wrong and revoked key, the right key, sign-in errors, sign-in, restart still signed in, consent, refresh, logout with the reason.
+  - The real Electron app, driven through DevTools with the guard off: setup screen → wrong key message → sign-in page with "2C Health username" → wrong password (field cleared, focus back) → consent → timer ("Jane Doe", tracking, "My sessions today (1)") → Pause (Lunch) → Resume → Stop / Sign out → sign-in page.
+  - The mock saw `POST /auth/logout` with reason `signed_out`, and `session.bin` was deleted.
+  - The app log has no key, token or password.
+
+### Differences from the plan
+- **Built against the contract, not the contract files:** Dev 1's `api.ts` / `records.ts` were not on `origin/main`. Desktop-only copy in `apps/desktop/src/common/contract.ts`; nothing in Dev 1's files was touched.
+- **Upload and heartbeat stop until Client-Session 2:** server sign-in removes the Firebase user, so the Firebase upload can't run. Records wait in the encrypted queue. The renderer flush on quit/update was removed too; Client-Session 2 adds the upload in main.
+- **Remote end-session and removed-computer handling removed now** (plan: Client-Session 2): they read the Firestore profile, which no longer exists after a server sign-in.
+- **Extras:** the "Can't reach the server" first-start screen, **Enter a new key** on the not-set-up screen (lets IT fix a revoked key without reinstalling), and "My sessions today" kept locally.
+- **Server-ended sessions use the reason `remote`:** a refused refresh token, or a refused key while signed in, ends tracking like an admin end. To agree with Dev 1 (open items).
+
+### Still open (added to PLAN.md)
+- Switch to `@shared` contract files when Dev 1 pushes them; delete `common/contract.ts`.
+- Client-Session 2: upload before `server.logout` (and on quit/update) while the token works; drop records queued under old Firebase user ids.
+- Agree with Dev 1: the `SessionEndReason` for server-ended sessions, and what `consentVersion` in `/client/config` means.
+- `PRODUCTION_API_BASE_URL` is empty until DevOps 1 gives the URL; the installer writes `client.json` (Client-Session 4).
+- Test 1: first-start key screen, sign-in errors, restart while signed in, every sign-out reaching the server, proxy PCs.
+
+### Next session prompt
+```
+Run Client-Session 2 from docs/PLAN.md (Dev 2, desktop track): Upload and Firebase removal.
+Follow CLAUDE.md: first read docs/PLAN.md, docs/tracks/DEV2_DESKTOP.md,
+docs/API_CONTRACT.md and the latest docs/SESSION_LOG.md entries (both tracks),
+run git fetch and git status, tell me if anything is waiting to be pushed or
+pulled, and ask me whether to use a new branch or continue on the current one.
+Client-Session 1 is on branch client-session-1-server-login: check whether it
+was merged into main.
+If Dev 1 has pushed packages/shared/src/api.ts and records.ts, switch the desktop
+to them and delete apps/desktop/src/common/contract.ts; report any difference
+from what the desktop expects. Otherwise keep using the contract copy and the mock.
+1. Upload in the main process: the encrypted queue sends batches of up to 500 to
+   POST /ingest every syncIntervalSec, through the Client-Session 1 API client;
+   accepted and duplicate ids leave the queue, rejected ones are logged and
+   dropped; retry later on any other response; offline-safe.
+2. Before every sign-out (and before quit / update): upload for a few seconds
+   while the token still works, then server.logout(reason) as today. Drop records
+   queued under old Firebase user ids.
+3. POST /me/heartbeat every 60 s and on state changes; when settingsVersion goes
+   up, GET /me/settings and apply it. Point the connectivity probe at the server.
+4. Remove Firebase from the desktop (firebase and recharts dependencies), and
+   functions/, tests/rules/, firebase.json, firestore.rules,
+   firestore.indexes.json, the functions include in vitest.config.ts and the
+   functions/Firebase scripts in the root package.json (not apps/admin-web, not
+   the Firestore types in packages/shared/src/types.ts: Dev 1 owns those).
+Extend apps/desktop/scripts/mock-api.mjs with /ingest, /me/heartbeat and
+/me/settings. Keep the Session 4-6 and Client-Session 1 behaviour and tests passing.
+At the end: run tests and typecheck, show the session summary, record it in
+docs/SESSION_LOG.md, tick Client-Session 2 in docs/PLAN.md, give me the prompt for
+Client-Session 3, and ask me whether to commit and push. Do not push before I say yes.
+```
+
+**Pushed** yes, to branch `client-session-1-server-login` ("Add server sign-in and client-key setup (Client-Session 1)")

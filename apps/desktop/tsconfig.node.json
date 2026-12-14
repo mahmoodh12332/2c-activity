@@ -17,5 +17,5 @@
       "@shared/*": ["../../packages/shared/src/*"]
     }
   },
-  "include": ["electron.vite.config.ts", "src/main/**/*", "src/preload/**/*", "../../packages/shared/src/index.ts", "../../packages/shared/src/types.ts", "../../packages/shared/src/constants.ts", "../../packages/shared/src/format.ts"]
+  "include": ["electron.vite.config.ts", "src/main/**/*", "src/preload/**/*", "src/common/**/*", "../../packages/shared/src/index.ts", "../../packages/shared/src/types.ts", "../../packages/shared/src/constants.ts", "../../packages/shared/src/format.ts"]
 }

@@ -13,7 +13,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "dist": "electron-vite build && electron-builder --win --x64",
     "icons": "python3 scripts/make-icons.py",
-    "dist:linux-to-win": "bash scripts/build-installer.sh"
+    "dist:linux-to-win": "bash scripts/build-installer.sh",
+    "mock-api": "node scripts/mock-api.mjs"
   },
   "dependencies": {
     "electron-updater": "^6.3.9",

@@ -1,8 +1,8 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, screen, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, powerMonitor, safeStorage, screen, shell, Tray } from 'electron';
 import { join } from 'path';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { hostname, userInfo } from 'os';
-import { mergeSettings, type AppEventType, type IdleWarning, type LiveStatus, type OrgSettings, type SessionEndReason } from '@shared';
+import { CONSENT_VERSION, currentTimeZone, type AppEventType, type IdleWarning, type LiveStatus, type OrgSettings, type SessionEndReason } from '@shared';
 import { LocalQueue } from './queue';
 import { SessionManager } from './sessionManager';
 import { WindowTracker } from './trackers/windowTracker';
@@ -20,6 +20,11 @@ import { logDir, setupFileLogging } from './logger';
 import { LoginGuard, REMINDER_SIZE, type GuardDisplay } from './loginGuard';
 import { RunState, killedDetail, launchSource } from './runState';
 import { ensureWatchdog } from './watchdog';
+import { SessionsToday } from './sessionsToday';
+import { ClientConfigStore, DEV_API_BASE_URL, PRODUCTION_API_BASE_URL, machineConfigDir } from './server/clientConfig';
+import { TokenStore } from './server/tokenStore';
+import { ServerSession, fileOrgCache } from './server/serverSession';
+import type { ServerState } from '../common/serverState';
 
 const isDev = !app.isPackaged;
 const startHidden = process.argv.includes('--hidden');
@@ -57,6 +62,8 @@ const timerStore = {
 };
 
 const queue = new LocalQueue();
+const sessionsToday = new SessionsToday(userData);
+queue.onPush = (items) => sessionsToday.onQueued(items);
 const sessions = new SessionManager(queue, new DayTimer(timerStore));
 sessions.setDevice(device);
 const windowTracker = new WindowTracker(sessions);
@@ -121,6 +128,40 @@ function applySamplerSetting(): void {
 }
 const runState = new RunState(userData);
 
+/** Organization and server sign-in (Client-Session 1); created in boot(), after DPAPI is ready. */
+let server: ServerSession | null = null;
+
+function createServerSession(): ServerSession {
+  const defaultBaseUrl = isDev ? process.env.AMP_API_URL || DEV_API_BASE_URL : PRODUCTION_API_BASE_URL;
+  const s = new ServerSession({
+    // Dev builds keep their "machine" file in their own app-data folder, so a dev key never
+    // lands in the real ProgramData file that installed builds read.
+    config: new ClientConfigStore({ machineDir: isDev ? join(userData, 'dev-programdata') : machineConfigDir(), userDir: userData, defaultBaseUrl }),
+    tokens: new TokenStore(userData, safeStorage),
+    orgCache: fileOrgCache(userData),
+    // Chromium's network stack: uses the Windows proxy settings and certificate store.
+    fetch: ((input: string, init?: RequestInit) => net.fetch(input, init)) as typeof fetch,
+    appVersion: app.getVersion(),
+    device,
+    timeZone: currentTimeZone,
+  });
+  let lastPhase = '';
+  s.on('state', (state: ServerState) => {
+    if (state.phase !== lastPhase) {
+      lastPhase = state.phase;
+      console.info(`[auth] ${state.phase}`);
+    }
+    // New settings from the server reach the running trackers at once.
+    if ((state.phase === 'signed_in' || state.phase === 'signed_out') && sessions.isRunning) applySettings(state.settings);
+    for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send('server:state', state);
+  });
+  // The server ended the session (refresh refused, key revoked): stop tracking like a remote end.
+  s.on('ended', () => {
+    if (sessions.isRunning) endSession('remote');
+  });
+  return s;
+}
+
 /* ------------------------------ single instance ------------------------------ */
 
 if (!app.requestSingleInstanceLock()) {
@@ -158,7 +199,9 @@ function boot(): void {
     // Reported as a tamper event for the user who was signed in; the admin gets an alert.
     if (uid) sessions.recordPastEvent(uid, 'app_killed', detail, lastAliveAt);
   }
+  server = createServerSession();
   registerIpc();
+  server.start();
   powerMonitor.on('resume', () => connectivity.onWake());
   // Lock (also when another Windows user signs in) and sleep end the session at once.
   powerMonitor.on('lock-screen', () => idleEngine.onLock());
@@ -443,6 +486,9 @@ function endSession(reason: SessionEndReason | IdleLogoffReason, info?: { lastIn
   lastLogoff = reason === 'signed_out' ? null : { reason, at: Date.now(), idleMinutes: Math.round(Math.max(MIN_THRESHOLD_SEC, settings.idleThresholdSec) / 60) };
   console.info(`[session] ended: ${reason}${wasRunning ? '' : ' (tracking was not running)'}`);
   mainWindow?.webContents.send('session:ended', reason);
+  // Sign out of the server too: the stored tokens go at once, the logout call follows.
+  // (Client-Session 2 uploads the queue before this call, while the token still works.)
+  void server?.logout(reason);
 }
 
 /** Create or refresh the watchdog task (installed app on Windows, after consent). */
@@ -515,17 +561,22 @@ function updateTray(status: LiveStatus): void {
 function registerIpc(): void {
   ipcMain.handle('status:get', () => sessions.getStatus());
 
-  ipcMain.handle('tracking:start', (_e, uid: string, settings: OrgSettings) => {
-    const merged = mergeSettings(settings);
-    applyLaunchPolicy(merged);
-    sessions.start(uid, merged);
+  // Start tracking for the signed-in employee, once consent is given (the renderer asks;
+  // main checks, using the user and settings from the server).
+  ipcMain.handle('tracking:start', () => {
+    const state = server?.state;
+    if (state?.phase !== 'signed_in' || state.user.consentVersionAccepted < CONSENT_VERSION) return sessions.getStatus();
+    if (sessions.isRunning) return sessions.getStatus();
+    const uid = state.user.id;
+    applyLaunchPolicy(state.settings);
+    sessions.start(uid, state.settings);
     runState.setUid(uid);
     ensureWatchdogTask();
     startTrackers();
     return sessions.getStatus();
   });
 
-  // Signed out without a reason (the Firebase session ended): stop quietly.
+  // Not signed in any more without a sign-out (e.g. not set up): stop quietly.
   ipcMain.handle('tracking:stop', () => {
     stopTrackers();
     sessions.stop();
@@ -548,12 +599,21 @@ function registerIpc(): void {
   ipcMain.handle('warning:get', () => sessions.getStatus().warning);
   ipcMain.handle('warning:stillHere', () => idleEngine.stillHere());
 
-  ipcMain.handle('settings:update', (_e, settings: OrgSettings) => {
-    const merged = mergeSettings(settings);
-    applyLaunchPolicy(merged);
-    sessions.updateSettings(merged);
-    applySamplerSetting();
-    updateTray(sessions.getStatus());
+  ipcMain.handle('server:get', () => server?.state ?? { phase: 'starting' });
+  ipcMain.handle('server:saveKey', (_e, key: string, baseUrl: string) => server!.saveClientKey(String(key ?? ''), String(baseUrl ?? '')));
+  ipcMain.handle('server:changeKey', () => server?.changeKey());
+  ipcMain.handle('server:retry', () => server?.retry());
+  ipcMain.handle('server:login', (_e, username: string, password: string) => server!.login(String(username ?? ''), String(password ?? '')));
+  ipcMain.handle('server:consent', async () => {
+    const result = await server!.acceptConsent(CONSENT_VERSION);
+    const user = server?.signedInUser;
+    // Tracking has not started yet, so the event is queued for the user directly.
+    if (result.ok && user) sessions.recordPastEvent(user.id, 'consent_accepted', `Consent version ${CONSENT_VERSION} accepted`, Date.now());
+    return result;
+  });
+  ipcMain.handle('sessions:today', () => {
+    const user = server?.signedInUser;
+    return user ? sessionsToday.list(user.id) : [];
   });
 
   ipcMain.on('gate:state', (_e, state: GateState) => applyGate(state));
@@ -587,6 +647,14 @@ function registerIpc(): void {
   ipcMain.handle('app:info', () => ({ version: app.getVersion(), platform: process.platform, deviceId: device.id, deviceName: device.name }));
 }
 
+/** Settings changed on the server while tracking. */
+function applySettings(settings: OrgSettings): void {
+  applyLaunchPolicy(settings);
+  sessions.updateSettings(settings);
+  applySamplerSetting();
+  updateTray(sessions.getStatus());
+}
+
 /** Company policy: keep "start with Windows" on when the admin enforces it (installed app only). */
 function applyLaunchPolicy(settings: OrgSettings): void {
   if (isDev || !settings.enforceLaunchAtLogin) return;
@@ -594,21 +662,6 @@ function applyLaunchPolicy(settings: OrgSettings): void {
 }
 
 /* ------------------------------ quit ------------------------------ */
-
-/** Ask the renderer to upload what is queued and mark the user offline; give up after `ms`. */
-function flushRenderer(reason: 'quit' | 'update', ms = 6000): Promise<void> {
-  return new Promise((resolve) => {
-    if (!mainWindow || mainWindow.isDestroyed()) return resolve();
-    const timer = setTimeout(done, ms);
-    function done() {
-      clearTimeout(timer);
-      ipcMain.removeListener('app:flushed', done);
-      resolve();
-    }
-    ipcMain.once('app:flushed', done);
-    mainWindow.webContents.send('app:flush', reason);
-  });
-}
 
 async function quit(): Promise<void> {
   if (sessions.isRunning) {
@@ -629,7 +682,7 @@ async function quit(): Promise<void> {
   // Close open sessions (and record the quit) so the last minutes are not lost.
   stopTrackers();
   sessions.stop('app_quit');
-  await flushRenderer('quit');
+  // Client-Session 2: upload what is queued here (for a few seconds) before quitting.
   await queue.saveNow().catch(() => undefined);
   app.quit();
 }
@@ -640,7 +693,6 @@ async function restartToUpdate(): Promise<void> {
   runState.markClean('update');
   guard?.deactivate();
   sessions.stop();
-  await flushRenderer('update');
   await queue.saveNow().catch(() => undefined);
   installUpdate();
 }

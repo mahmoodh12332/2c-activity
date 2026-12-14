@@ -16,6 +16,8 @@ export class LocalQueue {
   private readonly file = join(app.getPath('userData'), 'queue.bin');
   private saveTimer: NodeJS.Timeout | null = null;
   private inFlight = new Set<string>();
+  /** Told about every batch pushed (the "My sessions today" list). */
+  onPush: ((items: QueueItem[]) => void) | null = null;
 
   load(): void {
     if (!existsSync(this.file)) return;
@@ -37,6 +39,11 @@ export class LocalQueue {
   push(items: QueueItem[]): void {
     if (items.length === 0) return;
     this.items.push(...items);
+    try {
+      this.onPush?.(items);
+    } catch (err) {
+      console.warn('[queue] push observer failed', err);
+    }
     if (this.items.length > MAX_ITEMS) {
       // Extremely long offline period: keep the newest records.
       this.items.splice(0, this.items.length - MAX_ITEMS);
