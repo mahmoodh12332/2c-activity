@@ -40,6 +40,11 @@ export class LocalQueue {
     return this.items.length;
   }
 
+  /** Every waiting item, read only (the day's activity beside the EOD editor). */
+  peek(): readonly QueueItem[] {
+    return this.items;
+  }
+
   push(items: QueueItem[]): void {
     if (items.length === 0) return;
     this.items.push(...items);

@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, powerMonit
 import { join } from 'path';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { hostname, userInfo } from 'os';
-import { CONSENT_VERSION, currentTimeZone, type AppEventType, type IdleWarning, type LiveStatus, type OrgSettings, type SessionEndReason } from '@shared';
+import { addDays, CONSENT_VERSION, currentTimeZone, localDay, type AppEventType, type IdleWarning, type LiveStatus, type OrgSettings, type SessionEndReason } from '@shared';
 import { LocalQueue } from './queue';
 import { SessionManager } from './sessionManager';
 import { WindowTracker } from './trackers/windowTracker';
@@ -27,7 +27,9 @@ import { ServerSession, fileOrgCache } from './server/serverSession';
 import { Uploader } from './server/uploader';
 import { Heartbeat } from './server/heartbeat';
 import { dropFirebaseRecords } from './legacyRecords';
+import { EodService } from './server/eod';
 import type { ServerState } from '../common/serverState';
+import { isDay, type EodContent, type EodWindowContext, type SignOutResult } from '../common/eod';
 
 const isDev = !app.isPackaged;
 const startHidden = process.argv.includes('--hidden');
@@ -137,6 +139,13 @@ let server: ServerSession | null = null;
 /** Queue → `POST /ingest` and `POST /me/heartbeat` while signed in (Client-Session 2); created in boot(). */
 let uploader: Uploader | null = null;
 let heartbeat: Heartbeat | null = null;
+/** The end-of-day report (Client-Session 3); created in boot(). */
+let eod: EodService | null = null;
+/** The EOD editor window (opened from the timer window, or by Stop / Sign out when today's EOD is missing). */
+let eodWindow: BrowserWindow | null = null;
+let eodContext: EodWindowContext = { day: localDay(), signOutPending: false };
+/** Stop / Sign out in progress (the EOD check can take a few seconds). */
+let signOutCheck: Promise<SignOutResult> | null = null;
 /** The last upload before a sign-out, quit or update takes at most this long. */
 const FINAL_UPLOAD_MS = 5_000;
 
@@ -169,6 +178,8 @@ function createServerSession(): ServerSession {
     } else {
       uploader?.stop();
       heartbeat?.stop();
+      // The EOD window shows the employee's own report: never while nobody is signed in.
+      closeEodWindow();
     }
     for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send('server:state', state);
   });
@@ -220,6 +231,14 @@ function boot(): void {
   dropFirebaseRecords(queue, userData);
   server = createServerSession();
   createSync(server);
+  const s = server;
+  eod = new EodService({
+    api: s.api,
+    user: () => s.signedInUser,
+    queueItems: () => queue.peek(),
+    today: () => localDay(),
+    addDays,
+  });
   registerIpc();
   server.start();
   powerMonitor.on('resume', () => connectivity.onWake());
@@ -374,6 +393,103 @@ function showWindow(): void {
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
+}
+
+/* ------------------------------ EOD window ------------------------------ */
+
+/** True when the signed-in employee has accepted the current consent (the EOD needs a working sign-in). */
+function canUseEod(): boolean {
+  const state = server?.state;
+  return state?.phase === 'signed_in' && state.user.consentVersionAccepted >= CONSENT_VERSION;
+}
+
+/**
+ * Open (or bring forward) the EOD editor on `day`. A window of its own: the editor
+ * needs room for the day's activity beside it, and the timer window is small (and is
+ * moved and resized by the sign-in guard).
+ */
+function openEodWindow(day: string, signOutPending: boolean): void {
+  if (!canUseEod()) return;
+  eodContext = { day: isDay(day) ? day : localDay(), signOutPending };
+  if (eodWindow && !eodWindow.isDestroyed()) {
+    eodWindow.webContents.send('eod:context', eodContext);
+    if (eodWindow.isMinimized()) eodWindow.restore();
+    eodWindow.show();
+    eodWindow.focus();
+    return;
+  }
+  const w = new BrowserWindow({
+    width: 1120,
+    height: 780,
+    minWidth: 860,
+    minHeight: 560,
+    show: false,
+    title: 'End-of-day report - Activity Monitor Pro',
+    icon: resource('icon.png'),
+    autoHideMenuBar: true,
+    backgroundColor: '#f8fafc',
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  eodWindow = w;
+  w.once('ready-to-show', () => {
+    w.show();
+    w.focus();
+  });
+  w.on('closed', () => {
+    if (eodWindow === w) eodWindow = null;
+    eodContext = { ...eodContext, signOutPending: false };
+  });
+  w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  if (isDev && process.env.ELECTRON_RENDERER_URL) {
+    void w.loadURL(`${process.env.ELECTRON_RENDERER_URL}#/eod`);
+  } else {
+    void w.loadFile(join(__dirname, '../renderer/index.html'), { hash: '/eod' });
+  }
+}
+
+function closeEodWindow(): void {
+  const w = eodWindow;
+  eodWindow = null;
+  eodContext = { day: localDay(), signOutPending: false };
+  if (w && !w.isDestroyed()) w.destroy(); // drafts stay in memory (EodService)
+}
+
+/**
+ * Stop / Sign out (Client-Session 3): checks that today's EOD is done first. Missing →
+ * the editor opens and the employee signs out once it is saved. Server not reachable →
+ * the timer window says so and offers to sign out anyway. Automatic sign-outs (idle,
+ * lock, sleep, Windows sign-out) call endSession directly and never wait for this.
+ */
+function signOutWithCheck(): Promise<SignOutResult> {
+  if (signOutCheck) return signOutCheck;
+  signOutCheck = (async (): Promise<SignOutResult> => {
+    if (!server?.signedInUser) {
+      if (sessions.isRunning) {
+        endSession('signed_out');
+        return { outcome: 'signed_out' };
+      }
+      return { outcome: 'not_signed_in' };
+    }
+    const check = (await eod?.checkBeforeSignOut()) ?? { result: 'done' as const };
+    switch (check.result) {
+      case 'missing':
+        openEodWindow(check.day, true);
+        return { outcome: 'eod_missing', day: check.day };
+      case 'unreachable':
+        return { outcome: 'unreachable', message: check.message };
+      default:
+        endSession('signed_out');
+        return { outcome: 'signed_out' };
+    }
+  })().finally(() => {
+    signOutCheck = null;
+  });
+  return signOutCheck;
 }
 
 /* ------------------------------ sign-in guard ------------------------------ */
@@ -552,6 +668,7 @@ function endSession(reason: SessionEndReason | IdleLogoffReason, info?: { lastIn
   lastLogoff = reason === 'signed_out' ? null : { reason, at: Date.now(), idleMinutes: Math.round(Math.max(MIN_THRESHOLD_SEC, settings.idleThresholdSec) / 60) };
   console.info(`[session] ended: ${reason}${wasRunning ? '' : ' (tracking was not running)'}`);
   mainWindow?.webContents.send('session:ended', reason);
+  closeEodWindow();
   // Sign out of the server too: the stored tokens go at once; the last upload runs while
   // the token still works, then the logout call.
   void server?.logout(reason, (uid) => finalUpload(uid));
@@ -650,11 +767,13 @@ function registerIpc(): void {
     return sessions.getStatus();
   });
 
-  // Stop / Sign out, or a remote end / revoked device seen by the renderer.
-  ipcMain.handle('session:end', (_e, reason: SessionEndReason) => {
-    if (!['signed_out', 'remote', 'device_revoked'].includes(reason)) return sessions.getStatus();
-    endSession(reason);
-    return sessions.getStatus();
+  // Stop / Sign out: today's EOD is checked first (Client-Session 3).
+  ipcMain.handle('session:signOut', () => signOutWithCheck());
+  // "Sign out anyway" after the check could not reach the server.
+  ipcMain.handle('session:signOutAnyway', (): Promise<SignOutResult> | SignOutResult => {
+    if (!eod?.mayForceSignOut()) return signOutWithCheck();
+    endSession('signed_out');
+    return { outcome: 'signed_out' };
   });
   ipcMain.handle('session:lastLogoff', () => lastLogoff);
   ipcMain.handle('session:clearNotice', () => {
@@ -680,6 +799,21 @@ function registerIpc(): void {
     const user = server?.signedInUser;
     return user ? sessionsToday.list(user.id) : [];
   });
+
+  // The end-of-day report (Client-Session 3). Main checks the sign-in on every call.
+  // forSignOut: "Open the report" while Stop / Sign out waits for today's report.
+  ipcMain.handle('eod:open', (_e, day?: string, forSignOut?: boolean) => openEodWindow(isDay(day) ? day : localDay(), forSignOut === true));
+  ipcMain.handle('eod:context', () => eodContext);
+  ipcMain.handle('eod:list', () => eod!.list());
+  ipcMain.handle('eod:load', (_e, day: string) => eod!.load(String(day ?? '')));
+  ipcMain.handle('eod:day', (_e, day: string) => eod!.day(String(day ?? '')));
+  ipcMain.handle('eod:save', async (_e, day: string, baseVersion: number, content: EodContent) => {
+    const result = await eod!.save(String(day ?? ''), Number(baseVersion), content);
+    if (result.ok) for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send('eod:saved', result.eod.day);
+    return result;
+  });
+  ipcMain.handle('eod:draft', (_e, day: string) => eod!.draft(String(day ?? '')));
+  ipcMain.handle('eod:setDraft', (_e, day: string, content: EodContent | null) => eod!.setDraft(String(day ?? ''), content ?? null));
 
   ipcMain.on('gate:state', (_e, state: GateState) => applyGate(state));
   // "Sign in on this screen" in a reminder window.

@@ -68,3 +68,43 @@ export function consentErrorMessage(err: unknown): string {
   if (err instanceof ApiError && err.unreachable) return 'Could not save your consent. Check your connection and try again.';
   return 'Could not save your consent. Please try again.';
 }
+
+/**
+ * EOD report messages. `what`: loading a report or the list, saving one, loading the
+ * day's activity, or the check at Stop / Sign out.
+ */
+export function eodErrorMessage(err: unknown, what: 'load' | 'save' | 'day' | 'check'): string {
+  const unreachable = err instanceof ApiError && err.unreachable;
+  if (what === 'check') {
+    return unreachable
+      ? "Can't reach the server to check today's report. You can sign out now and write the report later (within 7 days)."
+      : "The server could not check today's report. You can sign out now and write the report later (within 7 days).";
+  }
+  if (what === 'day') {
+    return unreachable
+      ? "Can't reach the server: only the activity still waiting on this computer is shown."
+      : "The server's activity for this day could not be loaded: only the activity still waiting on this computer is shown.";
+  }
+  if (unreachable) {
+    return what === 'save'
+      ? "Can't reach the server, so the report was not saved. Your text is kept in this window; try again when you are online."
+      : "Can't reach the server. Check your internet connection and try again.";
+  }
+  if (!(err instanceof ApiError)) return what === 'save' ? 'The report could not be saved. Please try again.' : 'Could not load the report. Please try again.';
+  switch (err.code) {
+    case 'eod_locked':
+      return 'This day can no longer be edited: reports can be written or changed for today and the 6 days before.';
+    case 'version_conflict':
+      return 'This report was saved meanwhile on another computer. Compare the two versions, merge them, then save again.';
+    case 'validation_failed':
+      return 'The server did not accept the report. Check that every task has a title and its minutes, then save again.';
+    case 'rate_limited':
+      return `The server asked the app to wait. ${waitText(err.retryAfterSec)} and try again.`;
+    case 'unauthorized':
+    case 'forbidden':
+    case 'user_disabled':
+      return 'You are not signed in on the server any more. Sign in again.';
+    default:
+      return what === 'save' ? `The report could not be saved (${err.code}). Please try again.` : `Could not load the report (${err.code}). Please try again.`;
+  }
+}

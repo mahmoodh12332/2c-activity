@@ -4,12 +4,16 @@ import type {
   AuthResponse,
   ClientConfigResponse,
   ConsentRequest,
+  EodListResponse,
+  EodPutRequest,
+  EodResponse,
   HeartbeatRequest,
   HeartbeatResponse,
   IngestRequest,
   IngestResponse,
   LoginRequest,
   LogoutRequest,
+  MyDayResponse,
   MySettingsResponse,
   RefreshRequest,
 } from '../../common/contract';
@@ -27,6 +31,8 @@ export class ApiError extends Error {
     message: string,
     /** From the `Retry-After` header of a 429. */
     readonly retryAfterSec: number | null = null,
+    /** `error.details` of the body (validation details; the latest EOD of a `version_conflict`). */
+    readonly details: unknown = undefined,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -135,6 +141,26 @@ export class ApiClient {
     return this.request('GET', '/me/settings', { auth: true });
   }
 
+  /** The employee's own day as the server has it (contract section 4). */
+  getMyDay(day: string): Promise<MyDayResponse> {
+    return this.request('GET', `/me/days/${encodeURIComponent(day)}`, { auth: true });
+  }
+
+  /** EOD status of each day from `from` to `to` (max 31 days). */
+  listEod(from: string, to: string): Promise<EodListResponse> {
+    return this.request('GET', `/me/eod?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`, { auth: true });
+  }
+
+  /** The latest version of a day's EOD; `not_found` when there is none. */
+  getEod(day: string, opts: CallOptions = {}): Promise<EodResponse> {
+    return this.request('GET', `/me/eod/${encodeURIComponent(day)}`, { ...opts, auth: true });
+  }
+
+  /** Save a new version (`eod_locked`, `version_conflict`, `validation_failed`). */
+  putEod(day: string, body: EodPutRequest): Promise<EodResponse> {
+    return this.request('PUT', `/me/eod/${encodeURIComponent(day)}`, { body, auth: true });
+  }
+
   /**
    * End the server session of a pair that is no longer stored (sign-out clears the
    * stored tokens first, so a crash during the call cannot leave the employee signed in).
@@ -239,6 +265,12 @@ export class ApiClient {
     const error = (json as Partial<ApiErrorBody> | undefined)?.error;
     const code = typeof error?.code === 'string' && error.code ? error.code : res.status >= 500 ? 'server_error' : `http_${res.status}`;
     const retryAfter = Number(res.headers.get('Retry-After'));
-    throw new ApiError(res.status, code, `${method} ${path}: ${res.status} ${code}${error?.message ? ` (${String(error.message).slice(0, 200)})` : ''}`, Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : null);
+    throw new ApiError(
+      res.status,
+      code,
+      `${method} ${path}: ${res.status} ${code}${error?.message ? ` (${String(error.message).slice(0, 200)})` : ''}`,
+      Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : null,
+      error?.details,
+    );
   }
 }

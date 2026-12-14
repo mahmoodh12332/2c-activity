@@ -1,5 +1,7 @@
 # Manual tests: Session 6 (on-top sign-in window and watchdog)
 
+> **Moved (14 Dec 2026):** these cases are in [QA_DEV2_DESKTOP.xlsx](QA_DEV2_DESKTOP.xlsx) ("Desktop" sheet, IDs S6-…), the master list for manual QA, with notes on what changed since. Update the workbook, not this file; this file keeps the original text and the Session T results.
+
 Run these on an **installed** build (`npm run dist:desktop`, then the installer). The watchdog is not created in dev mode.
 Write the result next to each line (pass / fail + note), with the Windows version and the monitor setup.
 

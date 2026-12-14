@@ -18,6 +18,7 @@ The MVP is built by Claude Code with two developers working at the same time, ea
 - **Which track am I on?** The session prompt names the session: Server-Session … = Dev 1, Client-Session … or Test 1 = Dev 2. Read that track's brief before anything else. If the prompt names no session, ask.
 - **Stay in your track.** Don't edit files another track owns. If your work needs a change there, write it down for the other developer (PLAN.md open items, or a note in your session summary) instead of making it.
 - **The API contract is the only meeting point.** Build against [docs/API_CONTRACT.md](docs/API_CONTRACT.md). A change to it is agreed by both developers first, then made in the contract and the contract files in the same commit, with a changelog line. Never change it silently, and never "fix" the other side to match your guess.
+- **Manual QA test cases: one Excel workbook per track** (rule added 14 Dec 2026): Dev 1 → [docs/manual-tests/QA_DEV1_SERVER_ADMIN.xlsx](docs/manual-tests/QA_DEV1_SERVER_ADMIN.xlsx), Dev 2 → [docs/manual-tests/QA_DEV2_DESKTOP.xlsx](docs/manual-tests/QA_DEV2_DESKTOP.xlsx) (its "Integration" sheet holds the desktop ⇄ server checks). Every session creates or updates its manual test cases in its own track's workbook before it is pushed: new rows for what it built, changed rows for what it changed ("Applies now?" + a note); rows QA has results for are never deleted. Never edit the other track's workbook. Each file's "How to use" sheet explains the columns.
 - **`npm test` stays runnable on both developers' machines:** tests that need PostgreSQL or Docker run under a separate script (`npm run test:server-db`), not under `npm test`.
 - **Shared files** (`package.json` and `vitest.config.ts` at the root, `packages/shared/src/index.ts`, `docs/PLAN.md`, `docs/SESSION_LOG.md`, this file): keep edits small and pull before editing. In PLAN.md tick only your own sessions' items.
 - Until the server exists, the desktop works against a local mock that follows the contract; until the real 2C work-session API exists, the server uses mock data (Q25).
@@ -31,12 +32,13 @@ The MVP is built by Claude Code with two developers working at the same time, ea
 2. **During the session:** stay inside the session's scope and your track. If new work comes up, add it to `docs/PLAN.md` under "Open items" or a later session; don't do it now.
 3. **End of every session**
    - Run `npm test` and `npm run typecheck`. Report failures as they are, including failures in the other track's code (don't fix those; note them).
+   - Create or update the session's manual test cases in your track's QA workbook (`docs/manual-tests/QA_DEV1_SERVER_ADMIN.xlsx` or `QA_DEV2_DESKTOP.xlsx`) and say in the summary how many were added or changed.
    - Write the session summary, show it to the user, and append it to `docs/SESSION_LOG.md` (use the template there; the heading names the session and the track, e.g. `## Client-Session 1 (Dev 2, desktop): Server client and login (2026-12-14)`). The log entry is the full summary as shown to the user (what was built, results, differences from the plan, still open, next session prompt), not a shorter version.
    - Tick finished items of your session in `docs/PLAN.md` and update the open items.
    - Show the user the ready-to-paste prompt for the track's next session, in a code block.
    - **Ask whether to commit and push now**, naming the branch it would go to and the proposed commit subject. Do nothing until the user answers.
 4. **Git push happens only when the user says yes.** Never commit or push on your own.
-   - Before pushing: show the session summary and make sure it is recorded in `docs/SESSION_LOG.md`. Run `git pull --rebase` first; if `docs/SESSION_LOG.md` or `docs/PLAN.md` conflict, keep both tracks' text.
+   - Before pushing: show the session summary and make sure it is recorded in `docs/SESSION_LOG.md`, and that the session's test cases are in the track's QA workbook. Run `git pull --rebase` first; if `docs/SESSION_LOG.md` or `docs/PLAN.md` conflict, keep both tracks' text.
    - Write the commit message as a rephrasing of the session summary:
      - subject line of 72 characters or less, imperative mood, ending with the session name, e.g. `Add EOD editor and sign-out check (Client-Session 3)`
      - blank line, then at most 10 bullet lines wrapped at 72 characters

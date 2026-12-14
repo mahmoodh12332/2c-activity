@@ -513,3 +513,143 @@ push before I say yes.
 ```
 
 **Pushed** yes, to branch `client-session-2-upload` ("Add queue upload, heartbeat and remove Firebase (Client-Session 2)")
+
+## Client-Session 3 (Dev 2, desktop): EOD editor and sign-out check (2026-12-14)
+
+**Branch:** `client-session-3-eod` (new, from `client-session-2-upload` at 7bf89c3)
+
+**Before starting:**
+- **Git:** the working tree was clean and `client-session-2-upload` matched its origin, so nothing was waiting to be pushed. `origin/main` had no new commits (still 5bdf264).
+- **Merges:** Client-Sessions 1 and 2 are **not merged into `main`**.
+- **Dev 1:** nothing pushed yet: no server branch, no `packages/shared/src/api.ts` / `records.ts`, no server-track log entry. So the EOD and day shapes were added to the desktop's contract copy.
+- **Branch:** the user chose a new branch from Client-Session 2.
+
+### What was built
+- **Contract copy** (`apps/desktop/src/common/contract.ts`): the day and EOD shapes added exactly as in `docs/API_CONTRACT.md` section 4 and 5:
+  - day: `MyDayResponse`, `DayTotals`, `DayApp`, `DaySite`, `DayCall`, `DayTimelineItem`;
+  - EOD: `EodContent`, `EodTask`, `EodDayStatus`, `EodListResponse`, `EodResponse`, `EodPutRequest`;
+  - error codes `eod_locked` and `version_conflict`.
+
+  `ApiError` now keeps the body's `error.details`, and the API client has `getMyDay`, `listEod`, `getEod` and `putEod`.
+- **EOD service in main** (`apps/desktop/src/main/server/eod.ts`):
+  - **Day list:** today and the 6 days before, from `GET /me/eod?from&to`. Offline, the same 7 days from the computer's clock, marked "unknown".
+  - **One day:** `GET /me/eod/{day}`; `not_found` means not written yet.
+  - **Saving:** `PUT /me/eod/{day}` with `baseVersion` (0 for a new report); every save is a new version. Before sending, the content is cleaned (trimmed, empty task rows dropped, minutes whole and 0–1440, field limits). A report needs at least one task with a title.
+  - **Read only:** days outside the 7-day window are read-only on this computer too (nothing is sent). `eod_locked` from the server makes the day read-only.
+  - **`version_conflict`:** the newer version is taken from `error.details` (`latest`, `eod` or the EOD itself), or loaded with `GET /me/eod/{day}` when the answer does not carry it.
+  - **Drafts:** unsaved text is kept in memory only, per user and day; never on disk, as it may hold patient data. Closing the window or an automatic sign-out does not lose it, until the app closes.
+  - **Logs:** codes and days only, never report text.
+- **The day's activity beside the editor** (`apps/desktop/src/main/eodDay.ts`):
+  - **Sources:** `GET /me/days/{day}` plus this user's records of that day still waiting in the local queue (`LocalQueue.peek()`).
+  - **What is added:** totals, apps with window titles, sites with pages, calls, the timeline, and first start / last end. The contract's limits are kept (50 apps/sites, 15 titles/pages).
+  - **Offline:** server unreachable (or a server error) → only the queued records, with a note. `not_found` → an empty day.
+- **EOD window** (`apps/desktop/src/renderer/src/pages/Eod.tsx`, route `#/eod`): a window of its own (about 1120×780). The timer window is small, and the Session 6 sign-in guard moves and resizes it.
+  - **Days:** chips for the 7 days (Saved / Not written), plus "Look at an older day" (read-only).
+  - **Editor:** tasks (title, minutes, notes; add / remove), roadblocks, plan for tomorrow, notes. Shows the tasks total and the time tracked on computers, and "Version N, saved …".
+  - **Restore:** "Your unsaved changes were restored" with **Discard changes**.
+  - **On `version_conflict`:** the newer version is shown, with **Combine both** (every task once, differing texts joined), **Use the newer version** or **Keep mine**. The next save is based on the newer version (`combineEod` in `common/eod.ts`).
+  - **Activity panel:** totals, then apps, websites, calls and the timeline (first 300 rows), with "Includes N records from this computer not uploaded yet" and **Refresh**.
+- **Stop / Sign out checks today's EOD:**
+  - **The check:** main calls `GET /me/eod/{today}`, with an 8-second limit. No call is made when today's report was saved from this computer since the app started.
+  - **Report there:** signs out as before (upload, "offline" heartbeat, `POST /auth/logout`).
+  - **Report missing:** the EOD window opens in sign-out mode. The timer window says the report is missing (**Open the report** / **Keep working**). After the save, both windows offer **Stop and sign out**.
+  - **Server can't be reached, or answers with an error:** the timer window says so, with **Sign out anyway**. Main accepts that for 2 minutes after the failed check, and only for the same user.
+  - **Automatic sign-outs** (idle, lock, sleep, Windows sign-out, server-ended) call `endSession` directly and never wait. Every sign-out closes the EOD window.
+  - **Unchanged:** no sign-out reason; Pause keeps its reasons.
+  - **IPC:** main enforces the check. `session:end` (renderer-side `remote` / `device_revoked`, unused since Client-Session 1) is replaced by `session:signOut` and `session:signOutAnyway`.
+- **Timer window:** an **End-of-day report…** button opens the EOD window on today.
+- **Mock API** (`apps/desktop/scripts/mock-api.mjs`):
+  - **Day:** `GET /me/days/{day}`, built from the records accepted by `/ingest`.
+  - **List and reports:** `GET /me/eod?from&to` (max 31 days) and `GET/PUT /me/eod/{day}`, every version kept. The 7-day window is judged in the time zone sent at sign-in. A stale `baseVersion` gets 409 with `error.details.latest`; there are also `eod_locked` and `validation_failed`.
+  - **Dev helpers:** `PUT /api/v1/dev/eod-status` forces errors; `POST /api/v1/dev/eod-conflict` saves a version "from another computer".
+- **Manual QA workbooks and a new rule (asked for at the end of the session, before the push):**
+  - **One workbook per track,** so each file has one writer (git cannot merge Excel files): `docs/manual-tests/QA_DEV2_DESKTOP.xlsx` and `docs/manual-tests/QA_DEV1_SERVER_ADMIN.xlsx`.
+  - **Sheets:** each has "How to use" (columns, statuses, rule, privacy) and "Summary" (counts by session and status, formulas).
+  - **Desktop workbook:**
+    - sheet "Desktop" (171 rows): Sessions 4–6 imported from the Markdown checklists (117 rows), each marked Yes / Changed / Not in MVP with a note on what changed since (Firebase → server, username instead of email, remote end-session removed). Client-Session 1 (20), Client-Session 2 (13) and Client-Session 3 (21) are new;
+    - sheet "Integration" (10 rows): the "check when it lands" points from PLAN.md, Blocked until the test server.
+  - **Dev 1's workbook:** one grey example row only.
+  - **Rule:** recorded in `CLAUDE.md` (a shared rule and an end-of-session step), `docs/tracks/DEV2_DESKTOP.md` and `docs/PLAN.md`. Every session creates or updates its manual test cases in its track's workbook before it is pushed. The three Markdown checklists now point to the desktop workbook.
+- **Feature list for the product owner:** `docs/DESKTOP_FEATURES.md`, a short bullet list of every desktop feature built so far (Sessions 4–6, Client-Sessions 1–3) and what is not done yet.
+
+### Results
+- `npm test`: pass (234 tests; 32 new: 8 EOD helpers, 4 day merge, 19 EOD service, 1 API client). The Session 4–6 and Client-Session 1–2 tests pass unchanged.
+- `npm run typecheck`: pass (desktop, admin web).
+- `npm run test:server-db`: not run (server track).
+- `npm run build:desktop`: builds (the EOD page is its own chunk).
+- **QA workbooks:** opened and recalculated in Excel 16, with no formula errors. Desktop: 181 cases (165 Not run, 10 Blocked, 6 N/A), matching the rows. Dev 1: the example row.
+- **Against the mock API (a scratch end-to-end test, not committed):**
+  - **Day:** the reference combined the uploaded and queued records.
+  - **Check and saves:** the check went missing → saved → done. Saves gave version 1, then 2. A save "from another computer" caused a conflict; combining and saving gave version 4.
+  - **Window:** a day 7 days back was refused, 6 days back was accepted.
+  - **Server errors:** a 503 let the employee sign out anyway, and the reference fell back to the queued records.
+- **The real Electron app (built output, guard off, driven through DevTools):**
+  - **Missing report:** sign-in → Stop / Sign out → the EOD window opened ("Write and save today's report to sign out"), and the timer window said the report is missing.
+  - **Checks and draft:** an empty save was refused ("Add at least one task…"). Text typed, window closed and reopened → "Your unsaved changes were restored".
+  - **Save and conflict:** saved as version 1. A conflict from the mock showed the newer version; **Combine both** merged the tasks, roadblocks and notes, and was saved as version 3.
+  - **Sign-out:** **Stop and sign out** signed out with no extra check call (upload, offline heartbeat, logout `signed_out`), and the EOD window closed.
+  - **Second user:** **Open the report** kept sign-out mode; **Stop and sign out** from the EOD window worked.
+  - **Third user, server answering 503:** "The server could not check today's report…" → **Sign out anyway** → signed out.
+  - **Logs:** the app log and the mock log have no report text.
+
+### Differences from the plan
+- **Both parts of Client-Session 3 done in one session:** all three checklist items are built and tested. The second half-day planned for it (18 Dec) is free for review fixes.
+- **EOD in its own window,** not inside the timer window (size, and the sign-in guard resizes the timer window).
+- **Drafts in memory only:** an encrypted draft on disk was not built. Unsaved text survives a closed window and an automatic sign-out, but not quitting or restarting the app.
+- **Desktop rule: a report needs at least one task with a title** (minutes may be 0). Not in the contract; see the agreements below.
+- **Extras:** "Look at an older day" (read-only), the restored-draft notice, **Sign out anyway** limited to 2 minutes after a failed check, and the tasks total next to the time tracked.
+- **Built against the contract copy, not the contract files:** Dev 1's `api.ts` / `records.ts` were still not pushed.
+- **New rule added during the session:** the manual QA workbooks (above). It touches the shared `CLAUDE.md`, with a small edit as the shared-file rule asks. Dev 1 is told in PLAN.md's open items.
+
+### Still open (added to PLAN.md)
+- Switch to the `@shared` contract files when Dev 1 pushes them; delete `common/contract.ts` (it now also holds the EOD and day shapes).
+- **Dev 1:** add the server and admin test cases to `QA_DEV1_SERVER_ADMIN.xlsx` from Server-Session 1 on, delete the example row, and consider the same step in `docs/tracks/DEV1_SERVER_ADMIN.md`.
+- **Agree with Dev 1:**
+  - the `version_conflict` body carries the latest EOD in `error.details.latest`;
+  - `GET /me/days/{day}` for a day without records answers 200 with zero totals and null `firstStartedAt` / `lastEndedAt` (the desktop also accepts `not_found`);
+  - the server's EOD limits are at least the desktop's (50 tasks, title 200, task notes 1000, text fields 4000, minutes 0–1440), and it accepts minutes 0 and empty text fields.
+- **FYI for Dev 1:** records being uploaded at that moment can be counted twice in the reference for a moment; the server day carries no ids to dedupe with.
+- The session that is running right now (the app in focus) shows in the reference only once it closes. Switching to the EOD window usually closes it.
+- **Test 1:**
+  - Stop with today's report missing, then saved;
+  - saves from two PCs (conflict and merge);
+  - Stop while offline (**Sign out anyway**);
+  - a late report for an earlier day, and an older day read-only;
+  - an automatic sign-out with the EOD window open (window closes, draft kept until the app closes);
+  - no report text in the app log.
+
+### Next session prompt
+```
+Run Client-Session 4 from docs/PLAN.md (Dev 2, desktop track): Installer and updates.
+Follow CLAUDE.md: first read docs/PLAN.md, docs/tracks/DEV2_DESKTOP.md,
+docs/API_CONTRACT.md and the latest docs/SESSION_LOG.md entries (both tracks),
+run git fetch and git status, tell me if anything is waiting to be pushed or
+pulled, and ask me whether to use a new branch or continue on the current one.
+Client-Sessions 1-3 are on branches client-session-1-server-login,
+client-session-2-upload and client-session-3-eod: check whether they were merged
+into main.
+If Dev 1 has pushed packages/shared/src/api.ts and records.ts, switch the desktop
+to them and delete apps/desktop/src/common/contract.ts; report any difference
+from what the desktop expects (also the Client-Session 3 points to agree:
+version_conflict body, empty /me/days, EOD limits). Otherwise keep the copy.
+1. Each build gets its own version number (e.g. 0.3.0-test.1), shown in the
+   timer window and sent as X-App-Version, so a stale install is noticed.
+2. The installer takes the organization's client key and server address (Q28):
+   installer option / command-line switch for IT, written to
+   C:\ProgramData\Activity Monitor Pro\client.json as
+   { "clientKey": "...", "baseUrl": "https://.../api/v1" }; the first-start key
+   screen stays the fallback.
+3. Update channel served from /updates on the server address (electron-updater
+   generic provider): replace the Firebase Hosting URL in package.json publish
+   and updater.ts; set PRODUCTION_API_BASE_URL if DevOps 1 has given the URL.
+4. Code signing settings ready for when the certificate arrives (no certificate
+   in the repo).
+Keep the Session 4-6 and Client-Session 1-3 behaviour and tests passing.
+At the end: run tests and typecheck, add or update the session's manual test
+cases in docs/manual-tests/QA_DEV2_DESKTOP.xlsx, update docs/DESKTOP_FEATURES.md
+if a feature was added, show the session summary, record it in docs/SESSION_LOG.md, tick Client-Session 4 in
+docs/PLAN.md, give me the prompt for the next session, and ask me whether to
+commit and push. Do not push before I say yes.
+```
+
+**Pushed** yes, to branch `client-session-3-eod` ("Add EOD editor and sign-out check (Client-Session 3)")

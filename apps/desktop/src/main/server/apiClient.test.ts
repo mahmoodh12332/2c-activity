@@ -250,4 +250,17 @@ describe('ApiClient: upload calls (Client-Session 2)', () => {
       vi.useRealTimers();
     }
   });
+
+  it('keeps error.details on ApiError (the latest EOD of a version_conflict) and encodes the day in EOD paths', async () => {
+    const { server, api } = setup(pair(1));
+    const latest = { day: '2026-12-14', version: 4, savedAt: NOW, editable: true, content: { tasks: [], roadblocks: '', tomorrowPlan: '', notes: '' } };
+    server.on('PUT /me/eod/2026-12-14', () => ({ status: 409, body: { error: { code: 'version_conflict', message: 'stale', details: { latest } } } }));
+    const err = await api.putEod('2026-12-14', { baseVersion: 2, content: latest.content }).catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.code).toBe('version_conflict');
+    expect(err.details).toEqual({ latest });
+    expect(server.calls[0].headers.authorization).toBe('Bearer access-1');
+    server.on('GET /me/eod?from=2026-12-08&to=2026-12-14', () => ({ status: 200, body: { days: [] } }));
+    expect(await api.listEod('2026-12-08', '2026-12-14')).toEqual({ days: [] });
+  });
 });

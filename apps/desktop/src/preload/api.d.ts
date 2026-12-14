@@ -1,7 +1,9 @@
 import type { AppEventType, IdleWarning, LiveStatus, SessionEndReason } from '@shared';
 import type { ActionResult, OrgInfo, ServerState, SessionEventRow, SessionUser } from '../common/serverState';
+import type { DayView, EodContent, EodDayList, EodLoadResult, EodSaveResult, EodWindowContext, SignOutResult } from '../common/eod';
 
 export type { ActionResult, OrgInfo, ServerState, SessionEventRow, SessionUser };
+export type { DayView, EodContent, EodDayList, EodLoadResult, EodSaveResult, EodWindowContext, SignOutResult };
 
 export type UpdateState = { status: 'idle' | 'checking' | 'downloading' | 'ready' | 'error'; version?: string; error?: string };
 
@@ -10,7 +12,8 @@ export interface DesktopApi {
   onStatus(cb: (s: LiveStatus) => void): () => void;
   startTracking(): Promise<LiveStatus>;
   stopTracking(): Promise<LiveStatus>;
-  endSession(reason: Extract<SessionEndReason, 'signed_out' | 'remote' | 'device_revoked'>): Promise<LiveStatus>;
+  signOut(): Promise<SignOutResult>;
+  signOutAnyway(): Promise<SignOutResult>;
   onSessionEnded(cb: (reason: SessionEndReason) => void): () => void;
   getLastLogoff(): Promise<{ reason: SessionEndReason; at: number; idleMinutes: number } | null>;
   clearLogoffNotice(): Promise<void>;
@@ -35,6 +38,16 @@ export interface DesktopApi {
   login(username: string, password: string): Promise<ActionResult>;
   acceptConsent(): Promise<ActionResult>;
   getSessionsToday(): Promise<SessionEventRow[]>;
+  openEod(day?: string, forSignOut?: boolean): Promise<void>;
+  getEodContext(): Promise<EodWindowContext>;
+  onEodContext(cb: (c: EodWindowContext) => void): () => void;
+  listEod(): Promise<EodDayList>;
+  loadEod(day: string): Promise<EodLoadResult>;
+  getDay(day: string): Promise<DayView>;
+  saveEod(day: string, baseVersion: number, content: EodContent): Promise<EodSaveResult>;
+  onEodSaved(cb: (day: string) => void): () => void;
+  getEodDraft(day: string): Promise<EodContent | null>;
+  setEodDraft(day: string, content: EodContent | null): Promise<void>;
 }
 
 declare global {

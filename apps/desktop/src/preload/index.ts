@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { AppEventType, IdleWarning, LiveStatus, SessionEndReason } from '@shared';
 import type { ActionResult, ServerState, SessionEventRow } from '../common/serverState';
+import type { DayView, EodContent, EodDayList, EodLoadResult, EodSaveResult, EodWindowContext, SignOutResult } from '../common/eod';
 
 type UpdateState = { status: 'idle' | 'checking' | 'downloading' | 'ready' | 'error'; version?: string; error?: string };
 
@@ -16,8 +17,10 @@ const api = {
   startTracking: (): Promise<LiveStatus> => ipcRenderer.invoke('tracking:start'),
   /** Stop quietly (no longer signed in, without a sign-out). */
   stopTracking: (): Promise<LiveStatus> => ipcRenderer.invoke('tracking:stop'),
-  /** End the tracker session: Stop / Sign out, or a remote end / revoked device. Main answers with "session:ended". */
-  endSession: (reason: Extract<SessionEndReason, 'signed_out' | 'remote' | 'device_revoked'>): Promise<LiveStatus> => ipcRenderer.invoke('session:end', reason),
+  /** Stop / Sign out: main checks today's EOD first (missing → the editor opens; server unreachable → ask). */
+  signOut: (): Promise<SignOutResult> => ipcRenderer.invoke('session:signOut'),
+  /** Sign out although today's EOD could not be checked (accepted only right after an "unreachable" answer). */
+  signOutAnyway: (): Promise<SignOutResult> => ipcRenderer.invoke('session:signOutAnyway'),
   /** Main ended the session (any reason); main uploads, marks the user offline and signs out of the server. */
   onSessionEnded: (cb: (reason: SessionEndReason) => void): (() => void) => {
     const listener = (_e: unknown, reason: SessionEndReason) => cb(reason);
@@ -73,6 +76,29 @@ const api = {
   acceptConsent: (): Promise<ActionResult> => ipcRenderer.invoke('server:consent'),
   /** The employee's own session events today on this computer. */
   getSessionsToday: (): Promise<SessionEventRow[]> => ipcRenderer.invoke('sessions:today'),
+
+  /** End-of-day report (Client-Session 3). */
+  /** Open the report window on `day` (default today); `forSignOut` while Stop / Sign out waits for today's report. */
+  openEod: (day?: string, forSignOut?: boolean): Promise<void> => ipcRenderer.invoke('eod:open', day, forSignOut),
+  getEodContext: (): Promise<EodWindowContext> => ipcRenderer.invoke('eod:context'),
+  onEodContext: (cb: (c: EodWindowContext) => void): (() => void) => {
+    const listener = (_e: unknown, c: EodWindowContext) => cb(c);
+    ipcRenderer.on('eod:context', listener);
+    return () => ipcRenderer.removeListener('eod:context', listener);
+  },
+  listEod: (): Promise<EodDayList> => ipcRenderer.invoke('eod:list'),
+  loadEod: (day: string): Promise<EodLoadResult> => ipcRenderer.invoke('eod:load', day),
+  getDay: (day: string): Promise<DayView> => ipcRenderer.invoke('eod:day', day),
+  saveEod: (day: string, baseVersion: number, content: EodContent): Promise<EodSaveResult> => ipcRenderer.invoke('eod:save', day, baseVersion, content),
+  /** A report was saved (any window): its day. */
+  onEodSaved: (cb: (day: string) => void): (() => void) => {
+    const listener = (_e: unknown, day: string) => cb(day);
+    ipcRenderer.on('eod:saved', listener);
+    return () => ipcRenderer.removeListener('eod:saved', listener);
+  },
+  /** Unsaved text, kept in main's memory only (never on disk: it may hold patient data). */
+  getEodDraft: (day: string): Promise<EodContent | null> => ipcRenderer.invoke('eod:draft', day),
+  setEodDraft: (day: string, content: EodContent | null): Promise<void> => ipcRenderer.invoke('eod:setDraft', day, content),
 };
 
 export type DesktopApi = typeof api;

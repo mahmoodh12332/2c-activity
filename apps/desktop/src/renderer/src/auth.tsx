@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { DEFAULT_SETTINGS, type OrgSettings } from '@shared';
-import type { OrgInfo, ServerState, SessionUser } from '../../preload/api';
+import type { OrgInfo, ServerState, SessionUser, SignOutResult } from '../../preload/api';
 
 interface AuthState {
   /** What main knows about the organization and the server sign-in (Client-Session 1). */
@@ -8,8 +8,13 @@ interface AuthState {
   org: OrgInfo | null;
   user: SessionUser | null;
   settings: OrgSettings;
-  /** Stop / Sign out: ends the tracker session; main then signs out of the server. */
-  signOut: () => Promise<void>;
+  /**
+   * Stop / Sign out: main checks today's EOD first, then ends the tracker session and
+   * signs out of the server. The result says whether that happened or what stopped it.
+   */
+  signOut: () => Promise<SignOutResult>;
+  /** Sign out although today's EOD could not be checked (server unreachable). */
+  signOutAnyway: () => Promise<SignOutResult>;
   /** True while a sign-out is in progress. */
   signingOut: boolean;
 }
@@ -33,16 +38,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (server.phase !== 'signed_in') setSigningOut(false);
   }, [server.phase]);
 
-  const signOut = async () => {
-    setSigningOut(true);
-    await window.api.endSession('signed_out');
+  const finish = (result: SignOutResult): SignOutResult => {
+    if (result.outcome === 'signed_out') setSigningOut(true);
+    return result;
   };
+  const signOut = async () => finish(await window.api.signOut());
+  const signOutAnyway = async () => finish(await window.api.signOutAnyway());
 
   const org = server.phase === 'signed_in' || server.phase === 'signed_out' ? server.org : null;
   const settings = server.phase === 'signed_in' || server.phase === 'signed_out' ? server.settings : DEFAULT_SETTINGS;
   const user = server.phase === 'signed_in' ? server.user : null;
 
-  return <Ctx.Provider value={{ server, org, user, settings, signOut, signingOut }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ server, org, user, settings, signOut, signOutAnyway, signingOut }}>{children}</Ctx.Provider>;
 }
 
 export function useAuth(): AuthState {
