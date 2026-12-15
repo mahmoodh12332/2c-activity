@@ -14,6 +14,15 @@ if (window.location.hash.startsWith('#/warning')) {
       </React.StrictMode>,
     );
   });
+} else if (window.location.hash.startsWith('#/eod')) {
+  // The end-of-day report window (Client-Session 3).
+  void import('./pages/Eod').then(({ default: Eod }) => {
+    root.render(
+      <React.StrictMode>
+        <Eod />
+      </React.StrictMode>,
+    );
+  });
 } else if (window.location.hash.startsWith('#/reminder')) {
   void import('./Reminder').then(({ default: Reminder }) => {
     root.render(

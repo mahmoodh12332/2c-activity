@@ -1,17 +1,20 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { onAuthStateChanged, signOut as fbSignOut, type User } from 'firebase/auth';
-import { doc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
-import { auth, db } from '@shared/firebase';
-import { DEFAULT_SETTINGS, ORG_ID, mergeSettings, type OrgSettings, type SessionEndReason, type UserProfile } from '@shared';
-import { flushBeforeSignOut } from './sync';
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { DEFAULT_SETTINGS, type OrgSettings } from '@shared';
+import type { OrgInfo, ServerState, SessionUser, SignOutResult } from '../../preload/api';
 
 interface AuthState {
-  /** undefined while Firebase restores the session. */
-  user: User | null | undefined;
-  profile: UserProfile | null;
+  /** What main knows about the organization and the server sign-in (Client-Session 1). */
+  server: ServerState;
+  org: OrgInfo | null;
+  user: SessionUser | null;
   settings: OrgSettings;
-  /** Stop / Sign out: ends the tracker session, uploads what is queued, then signs out. */
-  signOut: () => Promise<void>;
+  /**
+   * Stop / Sign out: main checks today's EOD first, then ends the tracker session and
+   * signs out of the server. The result says whether that happened or what stopped it.
+   */
+  signOut: () => Promise<SignOutResult>;
+  /** Sign out although today's EOD could not be checked (server unreachable). */
+  signOutAnyway: () => Promise<SignOutResult>;
   /** True while a sign-out is in progress. */
   signingOut: boolean;
 }
@@ -19,81 +22,34 @@ interface AuthState {
 const Ctx = createContext<AuthState | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null | undefined>(undefined);
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [settings, setSettings] = useState<OrgSettings>(DEFAULT_SETTINGS);
+  const [server, setServer] = useState<ServerState>({ phase: 'starting' });
   const [signingOut, setSigningOut] = useState(false);
-  const finishing = useRef(false);
 
-  useEffect(() => onAuthStateChanged(auth, setUser), []);
-
-  // Every sign-out (Stop, automatic, admin) ends in main first; main then asks us to
-  // upload what we can, mark the user offline with the reason, and sign out of Firebase.
-  useEffect(
-    () =>
-      window.api.onSessionEnded((reason: SessionEndReason) => {
-        if (finishing.current) return;
-        finishing.current = true;
-        setSigningOut(true);
-        const uid = auth.currentUser?.uid;
-        void (uid ? flushBeforeSignOut(uid, reason) : Promise.resolve())
-          .then(() => fbSignOut(auth))
-          .catch((err) => console.error('Sign-out failed', err))
-          .finally(() => {
-            finishing.current = false;
-            setSigningOut(false);
-          });
-      }),
-    [],
-  );
-
-  // Profile: users/{uid}. Created on first login if an admin has not created it.
   useEffect(() => {
-    if (!user) {
-      setProfile(null);
-      return;
-    }
-    const ref = doc(db, 'users', user.uid);
-    return onSnapshot(
-      ref,
-      (snap) => {
-        if (snap.exists()) {
-          setProfile({ uid: snap.id, ...(snap.data() as Omit<UserProfile, 'uid'>) });
-        } else {
-          void setDoc(ref, {
-            uid: user.uid,
-            email: user.email ?? '',
-            displayName: user.displayName ?? user.email?.split('@')[0] ?? 'User',
-            role: 'employee',
-            orgId: ORG_ID,
-            status: 'offline',
-            consentAcceptedAt: null,
-            createdAt: serverTimestamp(),
-          }).catch((err) => console.error('Could not create profile', err));
-        }
-      },
-      (err) => console.error('Profile listener failed', err),
-    );
-  }, [user]);
+    void window.api.getServerState().then(setServer);
+    return window.api.onServerState(setServer);
+  }, []);
 
-  // Company settings: settings/main, merged over defaults.
+  // Every sign-out (Stop, automatic, server) ends in main: the session is closed into
+  // the encrypted queue and the server sign-in removed. Show "Signing out…" until main
+  // reports that nobody is signed in.
+  useEffect(() => window.api.onSessionEnded(() => setSigningOut(true)), []);
   useEffect(() => {
-    if (!user) return;
-    return onSnapshot(
-      doc(db, 'settings', ORG_ID),
-      (snap) => {
-        setSettings(mergeSettings((snap.data() ?? {}) as Partial<OrgSettings>));
-      },
-      (err) => console.error('Settings listener failed', err),
-    );
-  }, [user]);
+    if (server.phase !== 'signed_in') setSigningOut(false);
+  }, [server.phase]);
 
-  const signOut = async () => {
-    setSigningOut(true);
-    await window.api.endSession('signed_out');
+  const finish = (result: SignOutResult): SignOutResult => {
+    if (result.outcome === 'signed_out') setSigningOut(true);
+    return result;
   };
+  const signOut = async () => finish(await window.api.signOut());
+  const signOutAnyway = async () => finish(await window.api.signOutAnyway());
 
-  return <Ctx.Provider value={{ user, profile, settings, signOut, signingOut }}>{children}</Ctx.Provider>;
+  const org = server.phase === 'signed_in' || server.phase === 'signed_out' ? server.org : null;
+  const settings = server.phase === 'signed_in' || server.phase === 'signed_out' ? server.settings : DEFAULT_SETTINGS;
+  const user = server.phase === 'signed_in' ? server.user : null;
+
+  return <Ctx.Provider value={{ server, org, user, settings, signOut, signOutAnyway, signingOut }}>{children}</Ctx.Provider>;
 }
 
 export function useAuth(): AuthState {

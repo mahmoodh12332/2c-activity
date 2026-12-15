@@ -95,7 +95,7 @@ Status: Done = built in an earlier session · MVP = built in the MVP (session id
 | Call and meeting exemption (microphone in use, capped) | Should | Done (Sessions 4, 5) |
 | Idle time discarded back to the last input on logoff | Must | Done (Session 5) |
 | Logoff on sleep, lid close, OS lock, user switch | Must | Done (Session 5) |
-| Upload before logoff, offline-safe | Must | Done (Session 5); target changes to the API (Client-Session 2) |
+| Upload before logoff, offline-safe | Must | Done (Session 5); to the server API since Client-Session 2 |
 | Audit list of login, logoff, timeout (time, device, reason) | Must | Done (Session 5); employee view kept, admin Audit page after MVP |
 
 ### Session requirement 2: login window stays on top after logout
@@ -112,7 +112,7 @@ Status: Done = built in an earlier session · MVP = built in the MVP (session id
 | Timer (start on login, pause with reason, stop), nothing captured while paused | Must | Done (Session 5) |
 | App and website usage, page and window titles | Must | Done |
 | Activity level, microphone meetings, internet outages | Should | Done (Session 4) |
-| Employee-written EOD with activity reference; EOD check at sign-out | Must | MVP (Client-Session 3) |
+| Employee-written EOD with activity reference; EOD check at sign-out | Must | Done in the desktop (Client-Session 3); server side Server-Session 3 |
 | Daily Report merging desktop, EOD and 2C data | Must | MVP (Server-Session 6, Server-Session 7) |
 | Team and individual dashboards | Must | MVP (Server-Session 5) |
 | Export CSV | Must | MVP (Server-Session 7); XLSX/PDF after MVP |
@@ -138,9 +138,9 @@ Status: Done = built in an earlier session · MVP = built in the MVP (session id
 
 ## 6. Sessions
 
-> **Status 14 Dec 2026: MVP plan (13 Dec).** Finished: Sessions 0, 4, 5, 6, T. The old Sessions 1–3 and 7–12 and the local-only Session L are replaced by the MVP sessions below; what they held that is not in the MVP is listed under "After the MVP". MVP sessions are numbered 1, 2, 3… per track, in the order they run: **Server-Session 1–8** (Dev 1), **Client-Session 1–5** (Dev 2) and **DevOps 1** run in parallel, then **Test 1–4**. (The [MVP plan doc](https://claude.ai/artifact/MY61USgqJSRkffCBa5swih) for the product owner uses the short forms S1, C1, D1, T1 for the same sessions.) Earlier sessions keep their old names: "Session 4" etc. A session = one feature written and tested by Claude Code, reviewed by a developer, about half a day.
+> **Status 14 Dec 2026: MVP plan (13 Dec).** Finished: Sessions 0, 4, 5, 6, T; Client-Sessions 1, 2 and 3. The old Sessions 1–3 and 7–12 and the local-only Session L are replaced by the MVP sessions below; what they held that is not in the MVP is listed under "After the MVP". MVP sessions are numbered 1, 2, 3… per track, in the order they run: **Server-Session 1–8** (Dev 1), **Client-Session 1–5** (Dev 2) and **DevOps 1** run in parallel, then **Test 1–4**. (The [MVP plan doc](https://claude.ai/artifact/MY61USgqJSRkffCBa5swih) for the product owner uses the short forms S1, C1, D1, T1 for the same sessions.) Earlier sessions keep their old names: "Session 4" etc. A session = one feature written and tested by Claude Code, reviewed by a developer, about half a day.
 
-Each session ends with tests and typecheck passing, a summary in `docs/SESSION_LOG.md`, and the next session's prompt. Pushing happens only on request (`CLAUDE.md`). The two tracks meet only at the [API contract](API_CONTRACT.md): the server implements it, the desktop calls it, and a change to it is agreed by both developers first.
+Each session ends with tests and typecheck passing, its manual test cases created or updated in the track's QA workbook (`docs/manual-tests/QA_DEV1_SERVER_ADMIN.xlsx` / `QA_DEV2_DESKTOP.xlsx`, rule of 14 Dec 2026), a summary in `docs/SESSION_LOG.md`, and the next session's prompt. Pushing happens only on request (`CLAUDE.md`). The two tracks meet only at the [API contract](API_CONTRACT.md): the server implements it, the desktop calls it, and a change to it is agreed by both developers first.
 
 ### Finished
 - [x] Session 0: Discovery and plan
@@ -199,19 +199,22 @@ Each session ends with tests and typecheck passing, a summary in `docs/SESSION_L
 - [ ] Create an organization's first admin account
 - [ ] Every action written to `audit_logs`
 
-### Client-Session 1: Desktop server client and login (Dev 2, 14–15 Dec)
-- [ ] API client in the main process; login through the server, keeping the Session 6 sign-in window, consent and Session 5 sign-out flow
-- [ ] Tokens stored with DPAPI (`safeStorage`)
-- [ ] Client key read from the install config (Q28); `GET /client/config` loads the organization and its settings; no or revoked key → a clear "this computer is not set up for an organization" screen
+### Client-Session 1: Desktop server client and login (Dev 2, 14 Dec)
+- [x] API client in the main process; login through the server, keeping the Session 6 sign-in window, consent and Session 5 sign-out flow
+- [x] Tokens stored with DPAPI (`safeStorage`)
+- [x] Client key read from the install config (Q28); `GET /client/config` loads the organization and its settings; no or revoked key → a clear "this computer is not set up for an organization" screen
+- Built against `docs/API_CONTRACT.md` and a local mock API (`apps/desktop/scripts/mock-api.mjs`): Dev 1's `api.ts` / `records.ts` were not pushed yet. Desktop copy of the contract shapes: `apps/desktop/src/common/contract.ts` (to be replaced by `@shared` imports)
 
 ### Client-Session 2: Upload and Firebase removal (Dev 2, 16 Dec)
-- [ ] Encrypted queue uploads to the API in batches every 60 s (setting), retries, offline-safe flush before logoff
-- [ ] Remove Firebase from the desktop, `functions/`, rules and hosting config; remove the Session 5 remote end-session / removed-computer handling (after MVP)
+- [x] Encrypted queue uploads to the API in batches every 60 s (setting), retries, offline-safe flush before logoff
+- [x] Remove Firebase from the desktop, `functions/`, rules and hosting config; remove the Session 5 remote end-session / removed-computer handling (after MVP)
+- Also: `POST /me/heartbeat` every 60 s and on state changes, settings refresh through `GET /me/settings`, connectivity probe pointed at the server, records of old Firebase user ids dropped once. Built against the contract copy and the mock (Dev 1's contract files not pushed yet)
 
 ### Client-Session 3: EOD in the desktop (Dev 2, 17–18 Dec, 2 sessions)
-- [ ] EOD editor: tasks with time spent, roadblocks, plan for tomorrow; the day's apps, sites, calls and timeline shown beside it
-- [ ] Saved to the server, versions kept; the EODs of the last 7 days can be opened and edited (missing ones written late); older days read-only
-- [ ] Stop / Sign out checks that today's EOD is done and opens the editor if not; no sign-out reason. Automatic sign-outs don't wait for it
+- [x] EOD editor: tasks with time spent, roadblocks, plan for tomorrow; the day's apps, sites, calls and timeline shown beside it
+- [x] Saved to the server, versions kept; the EODs of the last 7 days can be opened and edited (missing ones written late); older days read-only
+- [x] Stop / Sign out checks that today's EOD is done and opens the editor if not; no sign-out reason. Automatic sign-outs don't wait for it
+- Both parts done in one session (14 Dec); the second half-day is free for review fixes. Built against the contract copy and the mock (Dev 1's contract files not pushed yet). The EOD has its own window; unsaved text is kept in memory only (not on disk); a report needs at least one task with a title
 
 ### Client-Session 4: Installer and updates (Dev 2, 21 Dec)
 - [ ] Each build gets its own version number (e.g. 0.3.0-test.1), so a stale install is noticed
@@ -221,7 +224,7 @@ Each session ends with tests and typecheck passing, a summary in `docs/SESSION_L
 ### Client-Session 5: Fixes from review (Dev 2, 22 Dec)
 
 ### Test 1: Hardware tests on real PCs (Dev 2, 23–24 Dec)
-- [ ] The Session 6, 4 and 5 checklists in `docs/manual-tests/` plus the new login, upload and EOD flows (see open items)
+- [ ] The cases in `docs/manual-tests/QA_DEV2_DESKTOP.xlsx` ("Desktop": Sessions 4–6 and Client-Sessions 1–3; "Integration" once the test server exists)
 
 ### Test 2: End-to-end, security and patient-data review (both, 28–31 Dec)
 - [ ] Desktop → server → admin panel on the test environment; tenant isolation; PHI handling (encryption, access logging, retention); fixes
@@ -261,13 +264,50 @@ Answered on 10 Dec 2026: Q0, Q1, Q2, Q4, Q14, Q17. Session 4: Q19. Session 5: Q3
 - Code-signing certificate (product owner)
 
 ### Follow-ups from finished sessions
+- **Manual QA workbooks (new rule, 14 Dec 2026, both tracks; FYI Dev 1):** every session creates or updates its manual test cases in its track's workbook before it is pushed (CLAUDE.md). One workbook per track so each file has one writer (git cannot merge Excel files). `docs/manual-tests/QA_DEV2_DESKTOP.xlsx`: 171 desktop rows (Sessions 4–6 imported from the Markdown checklists, each marked Yes / Changed / Not in MVP; Client-Sessions 1–3 new) and 10 integration rows (Blocked until the test server). **Dev 1:** `docs/manual-tests/QA_DEV1_SERVER_ADMIN.xlsx` has only an example row (EX-1): add the cases from Server-Session 1 on, delete the example, and consider adding the same step to `docs/tracks/DEV1_SERVER_ADMIN.md`.
 - **Manual hardware tests (from Session T, not yet run) → Test 1.** The Session 6, 4 and 5 checklists in `docs/manual-tests/`. First quit every "Activity Monitor Pro" process, install the current build, and check that the installed bundle is the new one (the app log shows `[guard]` lines; `%LOCALAPPDATA%\Programs\Activity Monitor Pro\resources\app.asar` has today's build time). The first attempt ran on a pre-Session 6 build: **retest C1, D1 and F2 first**. If Snagit still captures while Snipping Tool shows black, document it as a Snagit limitation. Firebase admin and Cloud Functions steps are replaced by the server equivalents. Extra hardware: second monitor, second PC for RDP, laptop (lid, battery), non-admin account, Teams/Zoom. Most important in the Session 4 list: B6 (a program that crashes during a call must not leave a microphone call open forever).
 - **Consent re-acceptance:** `CONSENT_VERSION` is 4; Test 2 bumps it for the final text (data now goes to the company's server).
-- **Queued records of a signed-out user:** records wait in the encrypted queue until the same user signs in again on that PC. Uploads return in the MVP, so check this in Test 1.
-- **Connectivity probe:** point `CONNECTIVITY_PROBE_URL` (`trackers/internetProbe.ts`) at the server's health URL (Client-Session 2).
-- **Unused desktop dependency:** `recharts` is no longer used by the desktop app; remove it when the lockfile is next touched (Client-Session 2).
+- **Queued records of a signed-out user:** records wait in the encrypted queue until the same user signs in again on that PC (uploads run again since Client-Session 2). Check this in Test 1.
+- **From Client-Session 1 (desktop):**
+  - **Switch to the contract files** when Dev 1 pushes `packages/shared/src/api.ts` and `records.ts`: import from `@shared`, delete `apps/desktop/src/common/contract.ts` (it also holds the `/ingest`, `/me/heartbeat` and `/me/settings` shapes since Client-Session 2, and the EOD and day shapes since Client-Session 3), fix any differences. Still not pushed at the end of Client-Session 3 (next: Client-Session 4).
+  - **Server-ended session (to agree with Dev 1):** when the server refuses the refresh token, or refuses the client key while someone is signed in, the desktop ends the tracker session with the reason `remote` ("Your administrator ended your session"). Is a separate `SessionEndReason` wanted?
+  - **`consentVersion` in `/client/config` (to agree with Dev 1):** the desktop shows its own `CONSENT_TEXT` and requires its own `CONSENT_VERSION` (4); the server's `consentVersion` is stored but not used. Proposal: the server value is the minimum version the organization requires, and the desktop needs a text at least that new.
+  - **Production server address:** `PRODUCTION_API_BASE_URL` in `apps/desktop/src/main/server/clientConfig.ts` is empty until DevOps 1 gives the URL; until then installed builds need `baseUrl` in `client.json` or typed on the first-start screen (Client-Session 4).
+  - **Installer (Client-Session 4):** write `C:\ProgramData\Activity Monitor Pro\client.json` as `{ "clientKey": "…", "baseUrl": "https://…/api/v1" }` (UTF-8, BOM allowed). If this user cannot write there, the app saves a key typed on first start in `%APPDATA%\Activity Monitor Pro\client.json`; the newer of the two files wins.
+  - **Test 1 additions:** first start without `client.json` (key screen, wrong key, revoked key), sign-in errors (wrong password, disabled user, 2C unreachable, rate limited), restart while signed in (stays signed in, also offline), every sign-out reason reaching `POST /auth/logout`, the setup screens with the sign-in guard on top, proxy PCs (the app uses Chromium's network stack and the Windows proxy settings).
+  - **"Forgot password" removed** from the sign-in window: passwords belong to the organization (Q18). If 2C Health has a reset page, its link could come from `/client/config` (contract change).
+- **From Client-Session 2 (desktop):**
+  - **Root `firebase` dev dependency, types only (Dev 1):** `firebase` left the desktop, but `packages/shared/src/types.ts` still has `import type { Timestamp } from 'firebase/firestore'` (Dev 1's Firestore types), and both the desktop and the admin-web typecheck resolve it from the root `node_modules`. It is now a root devDependency; remove it from the root `package.json` when the Firestore types leave `types.ts` (after Server-Session 4).
+  - **Firebase deploy scripts removed (Dev 1, FYI):** `deploy:admin`, `deploy:rules`, `deploy:functions`, `emulators`, `test:rules` and `scripts/stage-updates.mjs` went with `firebase.json`, `.firebaserc` and `.env.example`, so the admin panel can no longer be deployed to Firebase Hosting from this repo (it leaves Firebase in Server-Session 4). `build:admin` and `dev:admin` are unchanged. `packages/shared/src/firebase.ts` (the desktop renderer's Firebase setup, used by nobody since Client-Session 1) was deleted too.
+  - **Health URL (to agree with Dev 1):** the connectivity probe sends `HEAD` to the API base URL; any HTTP answer counts, no key sent. Proposal: `GET /health` in the contract (no client key, 204), then the probe uses it.
+  - **Server user ids (to agree with Dev 1):** records queued under old Firebase user ids (28 letters and digits) are dropped once after the update. Server user ids must never look like that (the contract's `u_…` is fine).
+  - **Update feed (Client-Session 4):** the installer's `publish` URL and `updater.ts` still point at `https://desktop-activity.web.app/updates` (Firebase Hosting) until the `/updates` channel exists.
+  - **README is still the Firebase version:** rewrite in Test 4 (planned).
+  - **Test 1 additions:** upload while offline, then online again (records sent within a minute, timer window "All records uploaded"); every sign-out sends the queue before `POST /auth/logout`; quit and update upload first; a settings change in the admin panel reaches a signed-in desktop within about a minute (heartbeat → `GET /me/settings`); after upgrading a PC from 0.2.0, the app log shows the old Firebase records dropped once.
+- **From Client-Session 3 (desktop):**
+  - **`version_conflict` body (to agree with Dev 1):** proposal: the latest EOD in `error.details.latest`. The desktop also accepts `details.eod` or the EOD as `details`, and otherwise loads it with `GET /me/eod/{day}`.
+  - **Empty day (to agree with Dev 1):** `GET /me/days/{day}` for a day without records → 200 with zero totals and `firstStartedAt` / `lastEndedAt` null (the contract example shows numbers only). The desktop also treats `not_found` as an empty day.
+  - **EOD limits (to agree with Dev 1):** the desktop caps 50 tasks, title 200, task notes 1000, roadblocks / plan / notes 4000 characters, minutes 0–1440, and requires at least one task with a title. The server's `validation_failed` rules must accept at least that (minutes 0, empty text fields).
+  - **FYI Dev 1:** records being uploaded at that moment can be counted twice in the reference beside the editor for a moment; the server day carries no record ids to dedupe with.
+  - **Running session not in the reference:** the app in focus shows only when its session closes (switching to the EOD window usually closes it).
+  - **Drafts:** kept in memory only (they may hold patient data); lost when the app quits or restarts. A DPAPI-encrypted draft file is possible after the MVP if employees ask.
+  - **Test 1 additions:** Stop with today's report missing, then saved (both windows offer to sign out); saves from two PCs (conflict, **Combine both**); Stop while offline (**Sign out anyway**); a late report for an earlier day; an older day read-only; an automatic sign-out (lock) with the EOD window open (window closes, draft back after signing in again); no report text in the app log.
 - **Microphone in Store apps:** Store apps are reported by package name (e.g. `msteams`). Exclusion works with the package name, or with the exe names in `PACKAGE_EXES` (`trackers/microphone.ts`). Add others if admins need them.
 - **Watchdog startup cost:** every 5 minutes the task starts a second copy that exits at once (single-instance lock). If that is noticeable on slow PCs, consider a tiny launcher exe after the MVP.
+
+### Dev 2: waiting on Dev 1 (check and switch when their work lands)
+
+Status 14 Dec 2026 (after Client-Session 3): Dev 1 has pushed nothing yet. **Nothing blocks the desktop's coding:** every call is in [API_CONTRACT.md](API_CONTRACT.md), and the desktop builds against the contract copy (`apps/desktop/src/common/contract.ts`) and the mock (`apps/desktop/scripts/mock-api.mjs`). **Blocked:** proving it against the real server, and Test 1's login / upload / EOD checks on real PCs, until Dev 1 (Server-Sessions 1–3) and DevOps 1 give a test server.
+
+| Dev 1 work | Blocks Dev 2? | Dev 2 meanwhile | Check when it lands (Dev 2) |
+| --- | --- | --- | --- |
+| `packages/shared/src/api.ts`, `records.ts` (Server-Session 1) | No | Contract copy in `common/contract.ts` | Switch imports to `@shared`, delete `contract.ts`; diff every field against the copy (names, optional fields, `OrgSettings` without `updatedAt`/`updatedBy`, `SessionEndReason`, `UserStatus`). Report differences to Dev 1, don't "fix" their side |
+| `GET /client/config`, `/auth/login`, `/auth/refresh`, `/auth/logout`, `/me/consent` (Server-Session 2) | No (mock) | Mock with the contract's errors | Point a dev build at the test server (`client.json` `baseUrl`). Check: times in ms; refresh rotates the pair; the error codes and statuses the desktop maps (`invalid_client_key`, `client_key_revoked`, `token_expired` 401, refresh refused as `unauthorized`/`forbidden`/`user_disabled`, `invalid_credentials`, `user_disabled`, `upstream_unavailable` 502, `rate_limited` 429 + `Retry-After`); a token of another tenant is refused; a real 2C Health test account signs in (Imran) |
+| `POST /ingest` (Server-Session 3) | No (mock) | Mock accepts / dedups / rejects | Every record shape the desktop sends is accepted: all 5 collections, `active_sec`/`activeMinutes`, call `app` + provider `other`, `app_events` with `deviceId`/`deviceName`, the Session 5 session events, `internet_lost`/`internet_outage`, `app_killed`, `consent_accepted`. Every id comes back in `accepted`, `duplicate` or `rejected`; a resend is `duplicate`. **Body size:** 500 browser records with 15 pages each can pass 1 MiB (Fastify's default `bodyLimit`); agree a limit (e.g. 10 MiB), otherwise the desktop must split a batch on 413 (now it retries the same batch forever) |
+| `POST /me/heartbeat`, `GET /me/settings` (Server-Session 3) | No (mock) | Mock bumps `settingsVersion` | Saving settings in the admin panel raises `settingsVersion`, and a signed-in desktop applies it within about a minute; `/me/settings` returns the full `OrgSettings`; the Team page shows active / idle / paused / offline from the heartbeats; the server's rate limits allow one heartbeat a minute and one upload a minute per PC |
+| `GET /me/eod*`, `PUT /me/eod/{day}`, `GET /me/days/{day}` (Server-Session 3) | No (mock; EOD built in Client-Session 3) | EOD editor and sign-out check built on the mock | 7-day window judged in the user's time zone (`eod_locked`); `version_conflict` with the latest EOD in `error.details.latest`; `not_found` for a day without an EOD (the sign-out check relies on it); `/me/days` totals in seconds, sort order and limits as in the contract, and an empty day as 200 with null first/last (the desktop adds its queued records to it); EOD limits at least the desktop's (open items) |
+| Agreements (no code waits on them; defaults in use) | No | Defaults below | `SessionEndReason` for server-ended sessions (desktop uses `remote`); meaning of `consentVersion` in `/client/config`; `GET /health` for the probe (now `HEAD` on the base URL); server user ids never 28 letters and digits (the Firebase-record drop); root `firebase` dev dependency removed with the Firestore types (after Server-Session 4); Client-Session 3: `version_conflict` body, empty `/me/days`, EOD limits |
+| Test server (DevOps 1) and production URL | **Yes for Test 1** (login / upload / EOD on real PCs); Session 4–6 hardware checklists can run before | Mock on the test PC (`npm run mock-api`, `http://127.0.0.1:4010/api/v1`) | Set `PRODUCTION_API_BASE_URL` (`server/clientConfig.ts`); installer writes `baseUrl` (Client-Session 4); `/updates` feed URL for the installer and `updater.ts` |
 
 ### Dependencies (people)
 - **Imran:** 2C login API (available), 2C work-session API, service credential, sample responses, test accounts

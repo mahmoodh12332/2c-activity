@@ -1,8 +1,8 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, screen, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, powerMonitor, safeStorage, screen, shell, Tray } from 'electron';
 import { join } from 'path';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { hostname, userInfo } from 'os';
-import { mergeSettings, type AppEventType, type IdleWarning, type LiveStatus, type OrgSettings, type SessionEndReason } from '@shared';
+import { addDays, CONSENT_VERSION, currentTimeZone, localDay, type AppEventType, type IdleWarning, type LiveStatus, type OrgSettings, type SessionEndReason } from '@shared';
 import { LocalQueue } from './queue';
 import { SessionManager } from './sessionManager';
 import { WindowTracker } from './trackers/windowTracker';
@@ -13,13 +13,23 @@ import { WarningGuard, WARNING_SIZE } from './warningGuard';
 import { DayTimer, type SavedTimer } from './dayTimer';
 import { loadDevice } from './device';
 import { ConnectivityMonitor } from './trackers/connectivity';
-import { probeInternet } from './trackers/internetProbe';
+import { probeServer } from './trackers/internetProbe';
 import { startBridge } from './bridge';
 import { setupAutoUpdate, type UpdateState } from './updater';
 import { logDir, setupFileLogging } from './logger';
 import { LoginGuard, REMINDER_SIZE, type GuardDisplay } from './loginGuard';
 import { RunState, killedDetail, launchSource } from './runState';
 import { ensureWatchdog } from './watchdog';
+import { SessionsToday } from './sessionsToday';
+import { ClientConfigStore, DEV_API_BASE_URL, PRODUCTION_API_BASE_URL, machineConfigDir } from './server/clientConfig';
+import { TokenStore } from './server/tokenStore';
+import { ServerSession, fileOrgCache } from './server/serverSession';
+import { Uploader } from './server/uploader';
+import { Heartbeat } from './server/heartbeat';
+import { dropFirebaseRecords } from './legacyRecords';
+import { EodService } from './server/eod';
+import type { ServerState } from '../common/serverState';
+import { isDay, type EodContent, type EodWindowContext, type SignOutResult } from '../common/eod';
 
 const isDev = !app.isPackaged;
 const startHidden = process.argv.includes('--hidden');
@@ -57,6 +67,8 @@ const timerStore = {
 };
 
 const queue = new LocalQueue();
+const sessionsToday = new SessionsToday(userData);
+queue.onPush = (items) => sessionsToday.onQueued(items);
 const sessions = new SessionManager(queue, new DayTimer(timerStore));
 sessions.setDevice(device);
 const windowTracker = new WindowTracker(sessions);
@@ -75,9 +87,10 @@ const connectivity = new ConnectivityMonitor(
     console.info(online ? '[network] internet reachable again' : `[network] internet unreachable since ${new Date(at).toLocaleTimeString()}`);
     sessions.onConnectivity(online, at);
     // Back online: upload what was queued during the outage straight away.
-    if (online) mainWindow?.webContents.send('queue:ready');
+    if (online) uploader?.nudge();
   },
-  { ...timers, probe: probeInternet },
+  // The company server is the backend the app needs (any HTTP answer counts).
+  { ...timers, probe: () => probeServer(server?.baseUrl ?? null) },
 );
 
 /** The one idle engine: warning, "Still here", automatic sign-out, lock and sleep (Session 5). */
@@ -121,6 +134,62 @@ function applySamplerSetting(): void {
 }
 const runState = new RunState(userData);
 
+/** Organization and server sign-in (Client-Session 1); created in boot(), after DPAPI is ready. */
+let server: ServerSession | null = null;
+/** Queue → `POST /ingest` and `POST /me/heartbeat` while signed in (Client-Session 2); created in boot(). */
+let uploader: Uploader | null = null;
+let heartbeat: Heartbeat | null = null;
+/** The end-of-day report (Client-Session 3); created in boot(). */
+let eod: EodService | null = null;
+/** The EOD editor window (opened from the timer window, or by Stop / Sign out when today's EOD is missing). */
+let eodWindow: BrowserWindow | null = null;
+let eodContext: EodWindowContext = { day: localDay(), signOutPending: false };
+/** Stop / Sign out in progress (the EOD check can take a few seconds). */
+let signOutCheck: Promise<SignOutResult> | null = null;
+/** The last upload before a sign-out, quit or update takes at most this long. */
+const FINAL_UPLOAD_MS = 5_000;
+
+function createServerSession(): ServerSession {
+  const defaultBaseUrl = isDev ? process.env.AMP_API_URL || DEV_API_BASE_URL : PRODUCTION_API_BASE_URL;
+  const s = new ServerSession({
+    // Dev builds keep their "machine" file in their own app-data folder, so a dev key never
+    // lands in the real ProgramData file that installed builds read.
+    config: new ClientConfigStore({ machineDir: isDev ? join(userData, 'dev-programdata') : machineConfigDir(), userDir: userData, defaultBaseUrl }),
+    tokens: new TokenStore(userData, safeStorage),
+    orgCache: fileOrgCache(userData),
+    // Chromium's network stack: uses the Windows proxy settings and certificate store.
+    fetch: ((input: string, init?: RequestInit) => net.fetch(input, init)) as typeof fetch,
+    appVersion: app.getVersion(),
+    device,
+    timeZone: currentTimeZone,
+  });
+  let lastPhase = '';
+  s.on('state', (state: ServerState) => {
+    if (state.phase !== lastPhase) {
+      lastPhase = state.phase;
+      console.info(`[auth] ${state.phase}`);
+    }
+    // New settings from the server reach the running trackers at once.
+    if ((state.phase === 'signed_in' || state.phase === 'signed_out') && sessions.isRunning) applySettings(state.settings);
+    // Upload and heartbeat run while someone is signed in.
+    if (state.phase === 'signed_in') {
+      uploader?.start();
+      heartbeat?.start();
+    } else {
+      uploader?.stop();
+      heartbeat?.stop();
+      // The EOD window shows the employee's own report: never while nobody is signed in.
+      closeEodWindow();
+    }
+    for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send('server:state', state);
+  });
+  // The server ended the session (refresh refused, key revoked): stop tracking like a remote end.
+  s.on('ended', () => {
+    if (sessions.isRunning) endSession('remote');
+  });
+  return s;
+}
+
 /* ------------------------------ single instance ------------------------------ */
 
 if (!app.requestSingleInstanceLock()) {
@@ -158,7 +227,20 @@ function boot(): void {
     // Reported as a tamper event for the user who was signed in; the admin gets an alert.
     if (uid) sessions.recordPastEvent(uid, 'app_killed', detail, lastAliveAt);
   }
+  // Records queued under old Firebase user ids can never be uploaded (Q11): drop them once.
+  dropFirebaseRecords(queue, userData);
+  server = createServerSession();
+  createSync(server);
+  const s = server;
+  eod = new EodService({
+    api: s.api,
+    user: () => s.signedInUser,
+    queueItems: () => queue.peek(),
+    today: () => localDay(),
+    addDays,
+  });
   registerIpc();
+  server.start();
   powerMonitor.on('resume', () => connectivity.onWake());
   // Lock (also when another Windows user signs in) and sleep end the session at once.
   powerMonitor.on('lock-screen', () => idleEngine.onLock());
@@ -180,9 +262,13 @@ function boot(): void {
   // Log every change of tracking state, and a summary every 10 minutes, so the log
   // shows what the app was doing in the background.
   let lastState = '';
+  let lastPause: string | null = null;
   sessions.on('status', (status: LiveStatus) => {
     mainWindow?.webContents.send('status', status);
     updateTray(status);
+    // The admin panel's live status: a heartbeat on every change of state or pause reason.
+    if (status.state !== lastState || status.pauseReason !== lastPause) heartbeat?.stateChanged();
+    lastPause = status.pauseReason;
     if (status.state !== lastState) {
       lastState = status.state;
       console.info(`[tracking] ${status.state}${status.state === 'paused' && status.pauseReason ? ` (${status.pauseReason})` : ''}`);
@@ -197,8 +283,50 @@ function boot(): void {
     );
   }, 10 * 60 * 1000);
   sessions.on('queued', (size: number) => {
-    if (size >= 50) mainWindow?.webContents.send('queue:ready');
+    if (size >= 50) uploader?.nudge();
   });
+}
+
+/** Upload and heartbeat (Client-Session 2), through the Client-Session 1 API client. */
+function createSync(s: ServerSession): void {
+  uploader = new Uploader({
+    queue,
+    ingest: (body, opts) => s.api.ingest(body, opts),
+    deviceId: device.id,
+    target: () => {
+      const user = s.signedInUser;
+      return user ? { uid: user.id, tokens: s.tokensFor(user.id) } : null;
+    },
+    intervalSec: () => s.state.phase === 'signed_in' ? s.state.settings.syncIntervalSec : sessions.currentSettings.syncIntervalSec,
+    onResult: (result, at) => {
+      if (result.ok) sessions.lastSyncAt = at;
+      sessions.lastSyncError = result.ok ? null : result.error;
+      sessions.emitStatus();
+    },
+  });
+  heartbeat = new Heartbeat({
+    send: (body, opts) => s.api.heartbeat(body, opts),
+    status: () => sessions.getStatus(),
+    device,
+    appVersion: app.getVersion(),
+    timeZone: currentTimeZone,
+    onSettingsVersion: (version) => void s.checkSettingsVersion(version),
+  });
+}
+
+/**
+ * The last upload for `uid` before a sign-out, quit or update, while that user's token
+ * still works, plus an "offline" heartbeat: a few seconds at most. What is not sent
+ * stays in the encrypted queue for the user's next sign-in.
+ */
+async function finalUpload(uid: string): Promise<void> {
+  if (!server || !uploader || !heartbeat) return;
+  const tokens = server.tokensFor(uid);
+  const [result] = await Promise.all([
+    uploader.upload({ uid, tokens }, Date.now() + FINAL_UPLOAD_MS),
+    heartbeat.sendOffline({ tokens, timeoutMs: FINAL_UPLOAD_MS }),
+  ]);
+  if (!result.complete) console.info('[upload] not everything was sent before signing out; the rest waits in the queue for the next sign-in');
 }
 
 /* ------------------------------ window ------------------------------ */
@@ -265,6 +393,103 @@ function showWindow(): void {
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
+}
+
+/* ------------------------------ EOD window ------------------------------ */
+
+/** True when the signed-in employee has accepted the current consent (the EOD needs a working sign-in). */
+function canUseEod(): boolean {
+  const state = server?.state;
+  return state?.phase === 'signed_in' && state.user.consentVersionAccepted >= CONSENT_VERSION;
+}
+
+/**
+ * Open (or bring forward) the EOD editor on `day`. A window of its own: the editor
+ * needs room for the day's activity beside it, and the timer window is small (and is
+ * moved and resized by the sign-in guard).
+ */
+function openEodWindow(day: string, signOutPending: boolean): void {
+  if (!canUseEod()) return;
+  eodContext = { day: isDay(day) ? day : localDay(), signOutPending };
+  if (eodWindow && !eodWindow.isDestroyed()) {
+    eodWindow.webContents.send('eod:context', eodContext);
+    if (eodWindow.isMinimized()) eodWindow.restore();
+    eodWindow.show();
+    eodWindow.focus();
+    return;
+  }
+  const w = new BrowserWindow({
+    width: 1120,
+    height: 780,
+    minWidth: 860,
+    minHeight: 560,
+    show: false,
+    title: 'End-of-day report - Activity Monitor Pro',
+    icon: resource('icon.png'),
+    autoHideMenuBar: true,
+    backgroundColor: '#f8fafc',
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  eodWindow = w;
+  w.once('ready-to-show', () => {
+    w.show();
+    w.focus();
+  });
+  w.on('closed', () => {
+    if (eodWindow === w) eodWindow = null;
+    eodContext = { ...eodContext, signOutPending: false };
+  });
+  w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  if (isDev && process.env.ELECTRON_RENDERER_URL) {
+    void w.loadURL(`${process.env.ELECTRON_RENDERER_URL}#/eod`);
+  } else {
+    void w.loadFile(join(__dirname, '../renderer/index.html'), { hash: '/eod' });
+  }
+}
+
+function closeEodWindow(): void {
+  const w = eodWindow;
+  eodWindow = null;
+  eodContext = { day: localDay(), signOutPending: false };
+  if (w && !w.isDestroyed()) w.destroy(); // drafts stay in memory (EodService)
+}
+
+/**
+ * Stop / Sign out (Client-Session 3): checks that today's EOD is done first. Missing →
+ * the editor opens and the employee signs out once it is saved. Server not reachable →
+ * the timer window says so and offers to sign out anyway. Automatic sign-outs (idle,
+ * lock, sleep, Windows sign-out) call endSession directly and never wait for this.
+ */
+function signOutWithCheck(): Promise<SignOutResult> {
+  if (signOutCheck) return signOutCheck;
+  signOutCheck = (async (): Promise<SignOutResult> => {
+    if (!server?.signedInUser) {
+      if (sessions.isRunning) {
+        endSession('signed_out');
+        return { outcome: 'signed_out' };
+      }
+      return { outcome: 'not_signed_in' };
+    }
+    const check = (await eod?.checkBeforeSignOut()) ?? { result: 'done' as const };
+    switch (check.result) {
+      case 'missing':
+        openEodWindow(check.day, true);
+        return { outcome: 'eod_missing', day: check.day };
+      case 'unreachable':
+        return { outcome: 'unreachable', message: check.message };
+      default:
+        endSession('signed_out');
+        return { outcome: 'signed_out' };
+    }
+  })().finally(() => {
+    signOutCheck = null;
+  });
+  return signOutCheck;
 }
 
 /* ------------------------------ sign-in guard ------------------------------ */
@@ -424,9 +649,10 @@ function endDetail(reason: SessionEndReason, settings: OrgSettings, lastInputAt?
 
 /**
  * End the tracker session (every kind of sign-out). Works offline: the open records
- * are closed into the encrypted queue and the queue is written to disk at once. The
- * renderer then uploads what it can, marks the user offline and signs out, and the
- * S6 sign-in guard takes over.
+ * are closed into the encrypted queue and the queue is written to disk at once. Then
+ * the server sign-out: the stored tokens go at once (the S6 sign-in guard takes over),
+ * the queue is uploaded for a few seconds with that user's token, and
+ * `POST /auth/logout` follows with the reason.
  */
 function endSession(reason: SessionEndReason | IdleLogoffReason, info?: { lastInputAt: number }): void {
   const settings = sessions.currentSettings;
@@ -434,7 +660,6 @@ function endSession(reason: SessionEndReason | IdleLogoffReason, info?: { lastIn
   stopTrackers();
   if (wasRunning) sessions.endSession(reason, endDetail(reason, settings, info?.lastInputAt));
   runState.setUid(null);
-  queue.releaseAll();
   try {
     queue.saveSync();
   } catch (err) {
@@ -443,6 +668,10 @@ function endSession(reason: SessionEndReason | IdleLogoffReason, info?: { lastIn
   lastLogoff = reason === 'signed_out' ? null : { reason, at: Date.now(), idleMinutes: Math.round(Math.max(MIN_THRESHOLD_SEC, settings.idleThresholdSec) / 60) };
   console.info(`[session] ended: ${reason}${wasRunning ? '' : ' (tracking was not running)'}`);
   mainWindow?.webContents.send('session:ended', reason);
+  closeEodWindow();
+  // Sign out of the server too: the stored tokens go at once; the last upload runs while
+  // the token still works, then the logout call.
+  void server?.logout(reason, (uid) => finalUpload(uid));
 }
 
 /** Create or refresh the watchdog task (installed app on Windows, after consent). */
@@ -515,30 +744,36 @@ function updateTray(status: LiveStatus): void {
 function registerIpc(): void {
   ipcMain.handle('status:get', () => sessions.getStatus());
 
-  ipcMain.handle('tracking:start', (_e, uid: string, settings: OrgSettings) => {
-    const merged = mergeSettings(settings);
-    applyLaunchPolicy(merged);
-    sessions.start(uid, merged);
+  // Start tracking for the signed-in employee, once consent is given (the renderer asks;
+  // main checks, using the user and settings from the server).
+  ipcMain.handle('tracking:start', () => {
+    const state = server?.state;
+    if (state?.phase !== 'signed_in' || state.user.consentVersionAccepted < CONSENT_VERSION) return sessions.getStatus();
+    if (sessions.isRunning) return sessions.getStatus();
+    const uid = state.user.id;
+    applyLaunchPolicy(state.settings);
+    sessions.start(uid, state.settings);
     runState.setUid(uid);
     ensureWatchdogTask();
     startTrackers();
     return sessions.getStatus();
   });
 
-  // Signed out without a reason (the Firebase session ended): stop quietly.
+  // Not signed in any more without a sign-out (e.g. not set up): stop quietly.
   ipcMain.handle('tracking:stop', () => {
     stopTrackers();
     sessions.stop();
     runState.setUid(null);
-    queue.releaseAll();
     return sessions.getStatus();
   });
 
-  // Stop / Sign out, or a remote end / revoked device seen by the renderer.
-  ipcMain.handle('session:end', (_e, reason: SessionEndReason) => {
-    if (!['signed_out', 'remote', 'device_revoked'].includes(reason)) return sessions.getStatus();
-    endSession(reason);
-    return sessions.getStatus();
+  // Stop / Sign out: today's EOD is checked first (Client-Session 3).
+  ipcMain.handle('session:signOut', () => signOutWithCheck());
+  // "Sign out anyway" after the check could not reach the server.
+  ipcMain.handle('session:signOutAnyway', (): Promise<SignOutResult> | SignOutResult => {
+    if (!eod?.mayForceSignOut()) return signOutWithCheck();
+    endSession('signed_out');
+    return { outcome: 'signed_out' };
   });
   ipcMain.handle('session:lastLogoff', () => lastLogoff);
   ipcMain.handle('session:clearNotice', () => {
@@ -548,13 +783,37 @@ function registerIpc(): void {
   ipcMain.handle('warning:get', () => sessions.getStatus().warning);
   ipcMain.handle('warning:stillHere', () => idleEngine.stillHere());
 
-  ipcMain.handle('settings:update', (_e, settings: OrgSettings) => {
-    const merged = mergeSettings(settings);
-    applyLaunchPolicy(merged);
-    sessions.updateSettings(merged);
-    applySamplerSetting();
-    updateTray(sessions.getStatus());
+  ipcMain.handle('server:get', () => server?.state ?? { phase: 'starting' });
+  ipcMain.handle('server:saveKey', (_e, key: string, baseUrl: string) => server!.saveClientKey(String(key ?? ''), String(baseUrl ?? '')));
+  ipcMain.handle('server:changeKey', () => server?.changeKey());
+  ipcMain.handle('server:retry', () => server?.retry());
+  ipcMain.handle('server:login', (_e, username: string, password: string) => server!.login(String(username ?? ''), String(password ?? '')));
+  ipcMain.handle('server:consent', async () => {
+    const result = await server!.acceptConsent(CONSENT_VERSION);
+    const user = server?.signedInUser;
+    // Tracking has not started yet, so the event is queued for the user directly.
+    if (result.ok && user) sessions.recordPastEvent(user.id, 'consent_accepted', `Consent version ${CONSENT_VERSION} accepted`, Date.now());
+    return result;
   });
+  ipcMain.handle('sessions:today', () => {
+    const user = server?.signedInUser;
+    return user ? sessionsToday.list(user.id) : [];
+  });
+
+  // The end-of-day report (Client-Session 3). Main checks the sign-in on every call.
+  // forSignOut: "Open the report" while Stop / Sign out waits for today's report.
+  ipcMain.handle('eod:open', (_e, day?: string, forSignOut?: boolean) => openEodWindow(isDay(day) ? day : localDay(), forSignOut === true));
+  ipcMain.handle('eod:context', () => eodContext);
+  ipcMain.handle('eod:list', () => eod!.list());
+  ipcMain.handle('eod:load', (_e, day: string) => eod!.load(String(day ?? '')));
+  ipcMain.handle('eod:day', (_e, day: string) => eod!.day(String(day ?? '')));
+  ipcMain.handle('eod:save', async (_e, day: string, baseVersion: number, content: EodContent) => {
+    const result = await eod!.save(String(day ?? ''), Number(baseVersion), content);
+    if (result.ok) for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send('eod:saved', result.eod.day);
+    return result;
+  });
+  ipcMain.handle('eod:draft', (_e, day: string) => eod!.draft(String(day ?? '')));
+  ipcMain.handle('eod:setDraft', (_e, day: string, content: EodContent | null) => eod!.setDraft(String(day ?? ''), content ?? null));
 
   ipcMain.on('gate:state', (_e, state: GateState) => applyGate(state));
   // "Sign in on this screen" in a reminder window.
@@ -571,20 +830,15 @@ function registerIpc(): void {
   ipcMain.handle('tracking:pause', (_e, reason: string) => sessions.pause(String(reason ?? '')));
   ipcMain.handle('tracking:resume', () => sessions.resume());
 
-  ipcMain.handle('queue:take', (_e, uid: string, max: number) => queue.take(uid, Math.min(max, 500)));
-  ipcMain.handle('queue:ack', (_e, ids: string[]) => {
-    queue.ack(ids);
-    sessions.emitStatus();
-  });
-  ipcMain.handle('queue:release', (_e, ids: string[]) => queue.release(ids));
-
-  ipcMain.handle('sync:report', (_e, ok: boolean, error: string | null) => {
-    if (ok) sessions.lastSyncAt = Date.now();
-    sessions.lastSyncError = ok ? null : error;
-    sessions.emitStatus();
-  });
-
   ipcMain.handle('app:info', () => ({ version: app.getVersion(), platform: process.platform, deviceId: device.id, deviceName: device.name }));
+}
+
+/** Settings changed on the server while tracking. */
+function applySettings(settings: OrgSettings): void {
+  applyLaunchPolicy(settings);
+  sessions.updateSettings(settings);
+  applySamplerSetting();
+  updateTray(sessions.getStatus());
 }
 
 /** Company policy: keep "start with Windows" on when the admin enforces it (installed app only). */
@@ -594,21 +848,6 @@ function applyLaunchPolicy(settings: OrgSettings): void {
 }
 
 /* ------------------------------ quit ------------------------------ */
-
-/** Ask the renderer to upload what is queued and mark the user offline; give up after `ms`. */
-function flushRenderer(reason: 'quit' | 'update', ms = 6000): Promise<void> {
-  return new Promise((resolve) => {
-    if (!mainWindow || mainWindow.isDestroyed()) return resolve();
-    const timer = setTimeout(done, ms);
-    function done() {
-      clearTimeout(timer);
-      ipcMain.removeListener('app:flushed', done);
-      resolve();
-    }
-    ipcMain.once('app:flushed', done);
-    mainWindow.webContents.send('app:flush', reason);
-  });
-}
 
 async function quit(): Promise<void> {
   if (sessions.isRunning) {
@@ -629,9 +868,18 @@ async function quit(): Promise<void> {
   // Close open sessions (and record the quit) so the last minutes are not lost.
   stopTrackers();
   sessions.stop('app_quit');
-  await flushRenderer('quit');
   await queue.saveNow().catch(() => undefined);
+  await uploadBeforeExit();
   app.quit();
+}
+
+/** Quit and update keep the employee signed in: upload (for a few seconds) and save the queue. */
+async function uploadBeforeExit(): Promise<void> {
+  const user = server?.signedInUser;
+  uploader?.stop();
+  heartbeat?.stop();
+  if (user) await finalUpload(user.id).catch((err) => console.warn('[upload] before exit failed', err));
+  await queue.saveNow().catch(() => undefined);
 }
 
 async function restartToUpdate(): Promise<void> {
@@ -640,8 +888,8 @@ async function restartToUpdate(): Promise<void> {
   runState.markClean('update');
   guard?.deactivate();
   sessions.stop();
-  await flushRenderer('update');
   await queue.saveNow().catch(() => undefined);
+  await uploadBeforeExit();
   installUpdate();
 }
 

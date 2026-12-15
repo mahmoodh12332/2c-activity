@@ -1,5 +1,7 @@
 # Manual tests: Session 4 (tracking engine)
 
+> **Moved (14 Dec 2026):** these cases are in [QA_DEV2_DESKTOP.xlsx](QA_DEV2_DESKTOP.xlsx) ("Desktop" sheet, IDs S4-…), the master list for manual QA, with notes on what changed since. Update the workbook, not this file; this file keeps the original text.
+
 Run these on Windows with the desktop app signed in (dev mode `npm run dev:desktop` is fine, or an installed build), and the admin web open on the employee's Person page.
 Write the result next to each line (pass / fail + note), with the Windows version.
 Records reach the admin web after the next sync (about 60 s, or 10-minute pieces for long sessions).

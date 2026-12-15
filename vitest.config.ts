@@ -1,7 +1,7 @@
 import { resolve } from 'path';
 import { defineConfig } from 'vitest/config';
 
-// Unit tests for the tracking logic, shared helpers and Cloud Function helpers.
+// Unit tests for the desktop app and the shared helpers.
 // Run: npm test
 export default defineConfig({
   resolve: {
@@ -10,7 +10,7 @@ export default defineConfig({
     ],
   },
   test: {
-    include: ['apps/desktop/src/**/*.test.ts', 'packages/shared/src/**/*.test.ts', 'functions/src/**/*.test.ts'],
+    include: ['apps/desktop/src/**/*.test.ts', 'packages/shared/src/**/*.test.ts'],
     environment: 'node',
   },
 });

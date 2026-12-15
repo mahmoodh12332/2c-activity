@@ -1,25 +1,22 @@
 import { useState } from 'react';
-import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
-import { db } from '@shared/firebase';
-import { CONSENT_TEXT, CONSENT_VERSION } from '@shared';
+import { CONSENT_TEXT } from '@shared';
 import { useAuth } from '../auth';
 
 export default function Consent() {
-  const { user, signOut } = useAuth();
+  const { signOut } = useAuth();
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Sent to the server (POST /me/consent) through main; tracking starts once it is saved.
   const accept = async () => {
-    if (!user) return;
     setBusy(true);
+    setError(null);
     try {
-      await updateDoc(doc(db, 'users', user.uid), {
-        consentAcceptedAt: serverTimestamp(),
-        consentVersion: CONSENT_VERSION,
-      });
+      const result = await window.api.acceptConsent();
+      if (!result.ok) setError(result.error);
     } catch {
-      setError('Could not save your consent. Check your connection and try again.');
+      setError('Could not save your consent. Please try again.');
     } finally {
       setBusy(false);
     }

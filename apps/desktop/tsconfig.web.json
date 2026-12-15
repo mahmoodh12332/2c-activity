@@ -17,5 +17,5 @@
       "@shared/*": ["../../packages/shared/src/*"]
     }
   },
-  "include": ["src/renderer/**/*", "src/preload/api.d.ts", "../../packages/shared/src/**/*"]
+  "include": ["src/renderer/**/*", "src/preload/api.d.ts", "src/common/**/*", "../../packages/shared/src/**/*"]
 }

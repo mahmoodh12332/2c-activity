@@ -41,4 +41,4 @@ MAKENSIS="$NSISDIR/linux/makensis"
 # latest.yml: what installed apps compare against to find and verify an update.
 node scripts/write-latest-yml.mjs "release/ActivityMonitorPro-Setup-$VERSION.exe" "$VERSION"
 echo "Installer: release/ActivityMonitorPro-Setup-$VERSION.exe"
-echo "To publish this update: npm run deploy:admin (copies release/ into Firebase Hosting /updates)"
+echo "Publishing updates moves to /updates on the company server (Client-Session 4); copy release/ there by hand until then."

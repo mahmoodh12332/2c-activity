@@ -1,5 +1,7 @@
 # Manual tests: Session 5 (timer, breaks, automatic sign-out, session audit)
 
+> **Moved (14 Dec 2026):** these cases are in [QA_DEV2_DESKTOP.xlsx](QA_DEV2_DESKTOP.xlsx) ("Desktop" sheet, IDs S5-…), the master list for manual QA, with notes on what changed since. Update the workbook, not this file; this file keeps the original text.
+
 Run on an **installed** build (`npm run dist:desktop`, then the installer), with the Session 5 Firestore rules, indexes and Cloud Functions deployed (`npm run deploy:rules`, `npm run deploy:functions`). Older rules refuse the new event types, and the desktop sync drops refused records as "already saved".
 Write the result next to each line (pass / fail + note), with the Windows version and the monitor setup.
 

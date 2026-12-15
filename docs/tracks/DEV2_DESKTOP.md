@@ -64,7 +64,8 @@ The checklists of each session are in PLAN.md section 6.
 | Internet probe (point at the server health URL in Client-Session 2) | `apps/desktop/src/main/trackers/internetProbe.ts` |
 | Auto-update | `apps/desktop/src/main/updater.ts` |
 | Defaults, consent text | `packages/shared/src/constants.ts` (`DEFAULT_SETTINGS`, `CONSENT_TEXT`, `CONSENT_VERSION`) |
-| Manual test checklists | `docs/manual-tests/session-4…`, `session-5…`, `session-6…` |
+| Feature list for the product owner | `docs/DESKTOP_FEATURES.md` (short bullets; update when a session adds or changes a feature) |
+| Manual test cases (master, Excel) | `docs/manual-tests/QA_DEV2_DESKTOP.xlsx` (the `session-4…`, `session-5…`, `session-6…` Markdown checklists were imported into it and keep the Session T results); Dev 1's cases are in `QA_DEV1_SERVER_ADMIN.xlsx` |
 
 Also in Client-Session 2: remove the unused `recharts` dependency from the desktop.
 
@@ -79,6 +80,7 @@ During the session: stay in the session's scope and in your track; new work goes
 
 At the end:
 1. Run `npm test` and `npm run typecheck`. Report failures as they are, including failures in Dev 1's code (note them, don't fix them).
+   Then create or update the session's manual test cases in `docs/manual-tests/QA_DEV2_DESKTOP.xlsx` ("Desktop" sheet, and "Integration" for checks against the real server), as CLAUDE.md requires.
 2. **Write the session summary and show it**: what was built, results, differences from the plan, still open, next session prompt.
 3. **Append the same summary to `docs/SESSION_LOG.md`**, in the template at the top of that file, headed `## Client-Session N (Dev 2, desktop): <title> (YYYY-MM-DD)`. The log entry is the full summary, not a shorter version.
 4. Tick your session's finished items in PLAN.md and update the open items (only your own sessions).
